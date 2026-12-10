@@ -5,10 +5,24 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+# The decoder alone (lib.rs without `rpc`) has no I/O, so it can be built for the browser later.
+default = ["rpc"]
+rpc = ["dep:base64", "dep:bs58", "dep:serde_json", "dep:tungstenite", "dep:ureq"]
+
 [dependencies]
 # Every account layout comes from upstream's wire crate, pinned to the commit we test against.
 pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "81ccd9e38f35e6e8e7f38d9ca6645bf43638a145" }
-base64 = "0.22"
-bs58 = "0.5"
-serde_json = "1"
-ureq = { version = "2.12", default-features = false, features = ["json"] }
+base64 = { version = "0.22", optional = true }
+bs58 = { version = "0.5", optional = true }
+serde_json = { version = "1", optional = true }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
+ureq = { version = "2.12", default-features = false, features = ["json"], optional = true }
+
+[[bin]]
+name = "snapshot"
+required-features = ["rpc"]
+
+[[bin]]
+name = "watch"
+required-features = ["rpc"]

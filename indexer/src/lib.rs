@@ -3,6 +3,9 @@
 
 use pqtlsn_sol_wire::account::{self, request as rq, seat as st};
 
+#[cfg(feature = "rpc")]
+pub mod rpc;
+
 /// A request account (`PQSLREQ*`), decoded.
 #[derive(Debug, Clone)]
 pub struct Request {

@@ -4,12 +4,9 @@
 //!
 //! One `getProgramAccounts` call per magic, so accounts of any other layout are never fetched.
 
-use base64::Engine;
+use pqtlsn_explorer_indexer::rpc::{b58, program_accounts, Res};
 use pqtlsn_explorer_indexer::{decode_request, decode_seat, mode_name, state_name, Seat};
 use pqtlsn_sol_wire::account::{request as rq, seat as st};
-use serde_json::{json, Value};
-
-type Res<T> = Result<T, String>;
 
 fn main() {
     if let Err(e) = run() {
@@ -24,10 +21,11 @@ fn run() -> Res<()> {
     let program = arg("--program").ok_or("usage: snapshot --program ID [--rpc URL]")?;
     let rpc = arg("--rpc").unwrap_or_else(|| "http://127.0.0.1:18899".into());
 
-    let requests = accounts(&rpc, &program, &rq::MAGIC)?;
+    let (_, requests) = program_accounts(&rpc, &program, Some(&rq::MAGIC))?;
     println!("requests: {}", requests.len());
-    for (addr, data) in &requests {
-        let Some(r) = decode_request(data) else {
+    for a in &requests {
+        let addr = &a.address;
+        let Some(r) = decode_request(&a.data) else {
             println!("  {addr}  (could not decode)");
             continue;
         };
@@ -42,11 +40,12 @@ fn run() -> Res<()> {
         }
     }
 
-    let mut seats = accounts(&rpc, &program, &st::MAGIC)?;
-    seats.extend(accounts(&rpc, &program, &st::CLOSED_MAGIC)?);
+    let (_, mut seats) = program_accounts(&rpc, &program, Some(&st::MAGIC))?;
+    seats.extend(program_accounts(&rpc, &program, Some(&st::CLOSED_MAGIC))?.1);
     println!("seats: {}", seats.len());
-    for (addr, data) in &seats {
-        match decode_seat(data) {
+    for a in &seats {
+        let addr = &a.address;
+        match decode_seat(&a.data) {
             Some(Seat::Open { owner, epoch, open_requests, expiry }) => {
                 println!("  {addr}  owner {}  epoch {epoch}  open requests {open_requests}  expiry slot {expiry}", b58(&owner))
             }
@@ -55,34 +54,4 @@ fn run() -> Res<()> {
         }
     }
     Ok(())
-}
-
-/// `(address, data)` of every account the program owns whose first 8 bytes are `magic`.
-fn accounts(rpc: &str, program: &str, magic: &[u8; 8]) -> Res<Vec<(String, Vec<u8>)>> {
-    let body = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "getProgramAccounts",
-        "params": [program, {
-            "encoding": "base64",
-            // The RPC default is finalized, about 13 s behind; a short-lived request can be gone by then.
-            "commitment": "confirmed",
-            "filters": [{ "memcmp": { "offset": 0, "bytes": bs58::encode(magic).into_string() } }],
-        }],
-    });
-    let resp: Value = ureq::post(rpc).send_json(body).map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
-    if let Some(err) = resp.get("error") {
-        return Err(format!("getProgramAccounts: {err}"));
-    }
-    let list = resp["result"].as_array().ok_or("getProgramAccounts: no result")?;
-    list.iter()
-        .map(|a| {
-            let addr = a["pubkey"].as_str().ok_or("no pubkey")?.to_string();
-            let b64 = a["account"]["data"][0].as_str().ok_or("no data")?;
-            let data = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
-            Ok((addr, data))
-        })
-        .collect()
-}
-
-fn b58(key: &[u8; 32]) -> String {
-    bs58::encode(key).into_string()
 }

@@ -18,7 +18,12 @@ _Last updated: 2026-12-10_
 - `indexer/` (Rust): decodes request and seat accounts through `pqtlsn-sol-wire` (pinned by git rev). Its
   `snapshot` binary lists them over `getProgramAccounts` at `confirmed`. Watching a demo run with it once a
   second showed CLAIMED, COMMITTED, FULFILLED, settled, then the request gone. RELEASED lasted under a second
-  and was missed: polling is not enough, the indexer needs a subscription (`programSubscribe`).
+  and was missed: polling is not enough.
+- `watch` binary: `programSubscribe` at `confirmed`, then one `getProgramAccounts` read, and an
+  `accountSubscribe` per account seen, because a closed account leaves the program and `programSubscribe`
+  never reports the close. Each change is one JSON line (slot, address, decoded fields, raw base64 data).
+  On a demo run it recorded every step: CLAIMED, COMMITTED, RELEASED, FULFILLED, settled, then the buffer
+  and the request closed.
 
 ## Found upstream
 
@@ -27,10 +32,9 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Indexer: subscribe with `programSubscribe` (confirmed) and keep every change, so short states such as
-   RELEASED are not missed.
-2. Build the decoder to wasm for the browser.
-3. Run the demo in a loop; explorer milestone 1 page (agree on a dregg-matching colour palette first).
+1. Build the decoder to wasm for the browser (`indexer` with `--no-default-features` has no I/O).
+2. Run the demo in a loop; explorer milestone 1 page (agree on a dregg-matching colour palette first).
+3. Later: store the event log in Postgres instead of a JSON-lines file; backfill from transactions.
 4. Watch emberian/pqtlsn#1; drop the workaround in `scripts/local-demo.sh` once the demo is fixed.
 
 ## Open questions
