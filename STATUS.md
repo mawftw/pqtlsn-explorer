@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-09_
+_Last updated: 2026-12-10_
 
 ## Where we are
 
@@ -8,16 +8,24 @@ _Last updated: 2026-12-09_
 - Sent the upstream author our plan for the explorer (stack above in `CLAUDE.md`), a proposal to log request
   state transitions as events, and a note that `BUILDING.md` still names old account magics. Awaiting reply.
 - Project repo created with privacy hooks.
+- Toolchains installed on the dev machine: Rust `nightly-2026-06-21` (via rustup), Agave 4.0.2
+  (`solana-test-validator`, `cargo-build-sbf`).
+- Built upstream (at `81ccd9e`): the `pqtlsn-sol` client and the program (`cargo-build-sbf --arch v3`). The
+  prover (`pqtlsn-cli`) is not built yet; the demo does not need it.
+- `scripts/local-demo.sh` starts a local validator with the program and runs `pqtlsn-sol demo` once. The
+  full on-chain flow works: create_seat, create_request, commit, write, seal, release, open (FULFILLED,
+  value "0.0421"), settle, close_buffer, close_request. After close_request the request account is gone.
+
+## Found upstream
+
+- `pqtlsn-sol demo` (at `81ccd9e`) calls `close_request` without `close_buffer` first, so its last step fails
+  with `IN_USE` (custom error 22). Our script finishes the flow by hand. Not reported upstream yet.
 
 ## Next
 
-1. Install toolchains on the dev machine:
-   - Rust: pinned nightly `nightly-2026-06-21`.
-   - Agave 4.0.2: `solana-test-validator`, `cargo-build-sbf`.
-2. Build upstream's program and `pqtlsn-sol` client from `reference/pqtlsn`. Run `pqtlsn-sol demo` against a
-   local validator.
-3. Explorer milestone 1: a read-only page listing requests and seats from the local validator, decoded with
-   `pqtlsn-sol-wire` (wasm).
+1. Explorer milestone 1: a read-only page listing requests and seats from the local validator, decoded with
+   `pqtlsn-sol-wire` (wasm). Run the demo in a loop so there is live data to watch.
+2. Decide whether to report the demo bug upstream (maintainer's call).
 
 ## Open questions
 

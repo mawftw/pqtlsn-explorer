@@ -38,3 +38,4 @@ pkg/
 # private notes (may be non-English, never committed)
 notes/
 research/
+.local/
