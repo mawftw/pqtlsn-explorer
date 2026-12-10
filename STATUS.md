@@ -19,13 +19,13 @@ _Last updated: 2026-12-10_
 ## Found upstream
 
 - `pqtlsn-sol demo` (at `81ccd9e`) calls `close_request` without `close_buffer` first, so its last step fails
-  with `IN_USE` (custom error 22). Our script finishes the flow by hand. Not reported upstream yet.
+  with `IN_USE` (custom error 22). Our script finishes the flow by hand. Reported as emberian/pqtlsn#1 with a tested one-line fix.
 
 ## Next
 
 1. Explorer milestone 1: a read-only page listing requests and seats from the local validator, decoded with
    `pqtlsn-sol-wire` (wasm). Run the demo in a loop so there is live data to watch.
-2. Decide whether to report the demo bug upstream (maintainer's call).
+2. Watch emberian/pqtlsn#1; drop the workaround in `scripts/local-demo.sh` once the demo is fixed.
 
 ## Open questions
 
