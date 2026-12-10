@@ -15,6 +15,10 @@ _Last updated: 2026-12-10_
 - `scripts/local-demo.sh` starts a local validator with the program and runs `pqtlsn-sol demo` once. The
   full on-chain flow works: create_seat, create_request, commit, write, seal, release, open (FULFILLED,
   value "0.0421"), settle, close_buffer, close_request. After close_request the request account is gone.
+- `indexer/` (Rust): decodes request and seat accounts through `pqtlsn-sol-wire` (pinned by git rev). Its
+  `snapshot` binary lists them over `getProgramAccounts` at `confirmed`. Watching a demo run with it once a
+  second showed CLAIMED, COMMITTED, FULFILLED, settled, then the request gone. RELEASED lasted under a second
+  and was missed: polling is not enough, the indexer needs a subscription (`programSubscribe`).
 
 ## Found upstream
 
@@ -23,9 +27,11 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Explorer milestone 1: a read-only page listing requests and seats from the local validator, decoded with
-   `pqtlsn-sol-wire` (wasm). Run the demo in a loop so there is live data to watch.
-2. Watch emberian/pqtlsn#1; drop the workaround in `scripts/local-demo.sh` once the demo is fixed.
+1. Indexer: subscribe with `programSubscribe` (confirmed) and keep every change, so short states such as
+   RELEASED are not missed.
+2. Build the decoder to wasm for the browser.
+3. Run the demo in a loop; explorer milestone 1 page (agree on a dregg-matching colour palette first).
+4. Watch emberian/pqtlsn#1; drop the workaround in `scripts/local-demo.sh` once the demo is fixed.
 
 ## Open questions
 

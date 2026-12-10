@@ -1,0 +1,3 @@
+# Same nightly as upstream pqtlsn, so the wire crate builds the same way here.
+[toolchain]
+channel = "nightly-2026-06-21"
