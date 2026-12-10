@@ -1,5 +1,6 @@
 #!/bin/bash
-# Start a local solana-test-validator with the sol-pqtlsn program and run `pqtlsn-sol demo` once.
+# Start a local solana-test-validator with the sol-pqtlsn program and run `pqtlsn-sol demo` once, or
+# with --loop, again and again until stopped (each run is a new seat and a new request).
 #
 # Needs: the pinned Rust nightly, Agave 4.0.2 on PATH, and upstream built in reference/pqtlsn:
 #   (cd reference/pqtlsn/sol && cargo build --release -p pqtlsn-sol-client)
@@ -38,12 +39,24 @@ solana -u $RPC airdrop 100 "$PAYER" > /dev/null
 echo "program $PROG  token $TOK  rpc $RPC"
 
 C=(--rpc $RPC --program "$PROG" --keypair payer.json)
+
 # Upstream's demo (at 81ccd9e) calls close_request without close_buffer first, so its last step fails
-# with IN_USE (22). Finish the flow by hand when that happens.
-out=$("$S" demo "${C[@]}" --token "$TOK" 2>&1) || true
-echo "$out"
-REQ=$(echo "$out" | awk '/^request /{sub(":", "", $2); print $2; exit}')
-if [ -n "$REQ" ] && solana -u $RPC account "$REQ" > /dev/null 2>&1; then
-  "$S" close-buffer "${C[@]}" --request "$REQ"
-  "$S" close-request "${C[@]}" --request "$REQ" --token "$TOK"
+# with IN_USE (22). Finish the flow by hand when that happens (emberian/pqtlsn#1).
+run_demo() {
+  local out REQ
+  out=$("$S" demo "${C[@]}" --token "$TOK" 2>&1) || true
+  echo "$out"
+  REQ=$(echo "$out" | awk '/^request /{sub(":", "", $2); print $2; exit}')
+  if [ -n "$REQ" ] && solana -u $RPC account "$REQ" > /dev/null 2>&1; then
+    "$S" close-buffer "${C[@]}" --request "$REQ"
+    "$S" close-request "${C[@]}" --request "$REQ" --token "$TOK"
+  fi
+}
+
+run_demo
+if [ "${1:-}" = "--loop" ]; then
+  while true; do
+    sleep 5
+    run_demo
+  done
 fi

@@ -1,0 +1,86 @@
+/* Colors and type from dregg.net (css/site.css): night when the system is dark, paper when light. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0a10;
+  --card: #171426;
+  --card-2: #1f1b30;
+  --ink: #e2ddeb;
+  --ink-dim: #b7b1c6;
+  --ink-faint: #918b9f;
+  --violet: #a89fd8;
+  --brass: #d8b47e;
+  --line: rgba(217, 212, 231, 0.1);
+  --line-strong: rgba(217, 212, 231, 0.2);
+  --mint: #9fd8b4;
+  --sky: #92c1e0;
+  --sand: #dfc492;
+  --lilac: #c7a5e3;
+  --rose: #e39a9a;
+  --display: "Gloock", "Iowan Old Style", Georgia, serif;
+  --ui: "League Spartan", Futura, Avenir, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f2eee3;
+    --card: #eae4d4;
+    --card-2: #e2dbc8;
+    --ink: #262230;
+    --ink-dim: #4e4860;
+    --ink-faint: #6f6980;
+    --violet: #5b4fa0;
+    --brass: #7e6231;
+    --line: rgba(38, 34, 48, 0.12);
+    --line-strong: rgba(38, 34, 48, 0.22);
+    --mint: #23724a;
+    --sky: #23608c;
+    --sand: #7e6020;
+    --lilac: #6d4694;
+    --rose: #9a3b3b;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--ui); font-size: 16px; line-height: 1.5; }
+.frame { max-width: 1200px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 48px); }
+header { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding-top: 32px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+h1 { font-family: var(--display); font-weight: 400; font-size: clamp(30px, 4vw, 44px); margin: 0; letter-spacing: 0.01em; }
+h2 { font-family: var(--display); font-weight: 400; font-size: 24px; margin: 36px 0 6px; }
+.sub { margin: 4px 0 0; color: var(--ink-dim); }
+.conn { display: flex; align-items: center; gap: 8px; color: var(--ink-dim); font-size: 14px; white-space: nowrap; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink-faint); }
+.dot.live { background: var(--mint); }
+.dot.down { background: var(--rose); }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 24px; color: var(--ink-dim); font-size: 14px; margin: 18px 0; }
+.meta b { color: var(--ink); font-weight: 500; }
+.mono { font-family: var(--mono); font-size: 0.9em; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.stat span { display: block; color: var(--ink-dim); font-size: 14px; }
+.stat b { display: block; font-family: var(--display); font-weight: 400; font-size: 32px; margin-top: 2px; }
+.note { color: var(--ink-faint); font-size: 14px; margin: 0 0 12px; max-width: 70ch; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { text-align: left; font-weight: 500; color: var(--ink-dim); background: var(--card); padding: 10px 12px; border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.mono { white-space: nowrap; }
+tbody tr:last-child td { border-bottom: none; }
+tbody tr:hover { background: var(--card); }
+tr.closed td { color: var(--ink-faint); }
+tr.flash td { animation: flash 1.2s ease-out; }
+@keyframes flash { from { background: var(--card-2); } to { background: transparent; } }
+.addr { font-family: var(--mono); color: var(--violet); white-space: nowrap; }
+.value { font-family: var(--mono); color: var(--brass); white-space: nowrap; }
+.muted { color: var(--ink-faint); }
+.badge { display: inline-block; font-size: 12px; font-weight: 500; letter-spacing: 0.03em; padding: 2px 8px; border-radius: 5px; border: 1px solid currentColor; white-space: nowrap; }
+.s-open, .s-claimed, .s-committed { color: var(--sky); }
+.s-released { color: var(--lilac); }
+.s-fulfilled { color: var(--mint); }
+.s-unanswered { color: var(--sand); }
+.s-no_answer, .s-expired { color: var(--rose); }
+.s-closed { color: var(--ink-faint); }
+.trail { color: var(--ink-faint); font-size: 12px; margin-top: 4px; }
+.empty { color: var(--ink-faint); font-size: 14px; }
+code { font-family: var(--mono); font-size: 0.9em; color: var(--ink-dim); }

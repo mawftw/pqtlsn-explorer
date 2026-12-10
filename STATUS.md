@@ -27,6 +27,10 @@ _Last updated: 2026-12-10_
 - `wasm/`: the same decoder for the browser (`scripts/build-wasm.sh`, output in `wasm/pkg`, gitignored). The
   account description lives in `indexer` behind the `json` feature, so native and wasm share one code path.
   `scripts/check-wasm.mjs` decodes every account in a `watch` log with wasm and compares: 14 of 14 the same.
+- Explorer milestone 1 (`web/`, Vite + TypeScript): reads every account, follows changes over the RPC websocket
+  (program and per-account subscriptions, as the indexer does), decodes in the browser with the wasm build, and
+  lists requests (state badge, the trail of states seen, value, server, fees) and seats. Colours and type are
+  dregg.net's: night when the system is dark, paper when light. `scripts/local-demo.sh --loop` feeds it.
 
 ## Found upstream
 
@@ -35,7 +39,7 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Run the demo in a loop; explorer milestone 1 page (agree on a dregg-matching colour palette first).
+1. Explorer: a page per request and per seat; show the indexer's history (needs a small read API).
 2. Later: store the event log in Postgres instead of a JSON-lines file; backfill from transactions.
 3. Watch emberian/pqtlsn#1; drop the workaround in `scripts/local-demo.sh` once the demo is fixed.
 

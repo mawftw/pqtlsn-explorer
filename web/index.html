@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pqtlsn explorer</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Gloock&family=League+Spartan:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="frame">
+      <div>
+        <h1>pqtlsn explorer</h1>
+        <p class="sub">Requests, seats and outcomes of the sol-pqtlsn program</p>
+      </div>
+      <div class="conn">
+        <span id="dot" class="dot"></span>
+        <span id="conn">connecting</span>
+      </div>
+    </header>
+
+    <main class="frame">
+      <p class="meta">
+        <span>cluster <b id="cluster">local validator</b></span>
+        <span>program <b id="program" class="mono">…</b></span>
+        <span>slot <b id="slot" class="mono">…</b></span>
+      </p>
+
+      <section class="stats">
+        <div class="stat"><span>Open requests</span><b id="n-open">0</b></div>
+        <div class="stat"><span>Fulfilled</span><b id="n-fulfilled">0</b></div>
+        <div class="stat"><span>Closed (seen here)</span><b id="n-closed">0</b></div>
+        <div class="stat"><span>Seats</span><b id="n-seats">0</b></div>
+      </section>
+
+      <h2>Requests</h2>
+      <p class="note">
+        A request account is deleted when it closes. Closed ones stay listed here only for as long as this page
+        is open; the indexer keeps them for good.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Request</th><th>State</th><th>Value</th><th>Server</th><th>Seat fee</th><th>Created</th><th>Seen</th></tr>
+          </thead>
+          <tbody id="requests"></tbody>
+        </table>
+      </div>
+      <p id="requests-empty" class="empty">No requests yet. Start <code>scripts/local-demo.sh --loop</code> to make some.</p>
+
+      <h2>Seats</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Seat</th><th>Owner</th><th>Open requests</th><th>Epoch</th><th>Expiry slot</th></tr>
+          </thead>
+          <tbody id="seats"></tbody>
+        </table>
+      </div>
+      <p id="seats-empty" class="empty">No seats yet.</p>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
