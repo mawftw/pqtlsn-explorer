@@ -1,0 +1,15 @@
+[package]
+name = "pqtlsn-explorer-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "The indexer's account decoder for the browser."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pqtlsn-explorer-indexer = { path = "../indexer", default-features = false, features = ["json"] }
+# Must match the wasm-bindgen CLI version used to generate the JS bindings.
+wasm-bindgen = "=0.2.130"

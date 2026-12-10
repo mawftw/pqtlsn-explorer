@@ -1,6 +1,6 @@
 //! Talking to a Solana RPC node, and turning accounts into JSON records.
 
-use crate::{decode_request, decode_seat, mode_name, state_name, Seat};
+pub use crate::json::{b58, describe_data};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -46,38 +46,12 @@ pub fn parse_account(pubkey: &Value, account: &Value) -> Res<Account> {
     })
 }
 
-/// What an account holds, as JSON: a request, a seat, a closed account, or another layout.
+/// What an account holds, as JSON: [`describe_data`], or closed once it has no lamports left.
 pub fn describe(a: &Account) -> Value {
-    if a.lamports == 0 || a.data.is_empty() {
+    if a.lamports == 0 {
         return json!({ "kind": "closed" });
     }
-    if let Some(r) = decode_request(&a.data) {
-        return json!({
-            "kind": "request",
-            "state": state_name(r.state),
-            "mode": mode_name(r.mode),
-            "settled": r.settled,
-            "nonce": r.nonce,
-            "requester": b58(&r.requester),
-            "seat": b58(&r.seat),
-            "prover": b58(&r.prover),
-            "prover_fee": r.prover_fee,
-            "seat_fee": r.seat_fee,
-            "created_slot": r.created_slot,
-            "deadline_slot": r.deadline_slot,
-            "settle_slot": r.settle_slot,
-            "result_code": r.result_code,
-            "url": r.url,
-            "value": r.value,
-        });
-    }
-    match decode_seat(&a.data) {
-        Some(Seat::Open { owner, epoch, open_requests, expiry }) => json!({
-            "kind": "seat", "owner": b58(&owner), "epoch": epoch, "open_requests": open_requests, "expiry": expiry,
-        }),
-        Some(Seat::Closed) => json!({ "kind": "seat_closed" }),
-        None => json!({ "kind": "other", "len": a.data.len() }),
-    }
+    describe_data(&a.data)
 }
 
 /// One line for a human: the address and what it holds.
@@ -99,8 +73,4 @@ pub fn summary(a: &Account, d: &Value) -> String {
         _ => format!("other account ({} B)", a.data.len()),
     };
     format!("{}  {what}", a.address)
-}
-
-pub fn b58(key: &[u8; 32]) -> String {
-    bs58::encode(key).into_string()
 }

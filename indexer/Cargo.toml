@@ -6,9 +6,10 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
-# The decoder alone (lib.rs without `rpc`) has no I/O, so it can be built for the browser later.
+# `json`: the decoder plus its JSON description, no I/O (the wasm build uses this). `rpc`: the binaries.
 default = ["rpc"]
-rpc = ["dep:base64", "dep:bs58", "dep:serde_json", "dep:tungstenite", "dep:ureq"]
+json = ["dep:bs58", "dep:serde_json"]
+rpc = ["json", "dep:base64", "dep:tungstenite", "dep:ureq"]
 
 [dependencies]
 # Every account layout comes from upstream's wire crate, pinned to the commit we test against.

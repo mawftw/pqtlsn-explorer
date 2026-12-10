@@ -24,6 +24,9 @@ _Last updated: 2026-12-10_
   never reports the close. Each change is one JSON line (slot, address, decoded fields, raw base64 data).
   On a demo run it recorded every step: CLAIMED, COMMITTED, RELEASED, FULFILLED, settled, then the buffer
   and the request closed.
+- `wasm/`: the same decoder for the browser (`scripts/build-wasm.sh`, output in `wasm/pkg`, gitignored). The
+  account description lives in `indexer` behind the `json` feature, so native and wasm share one code path.
+  `scripts/check-wasm.mjs` decodes every account in a `watch` log with wasm and compares: 14 of 14 the same.
 
 ## Found upstream
 
@@ -32,10 +35,9 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Build the decoder to wasm for the browser (`indexer` with `--no-default-features` has no I/O).
-2. Run the demo in a loop; explorer milestone 1 page (agree on a dregg-matching colour palette first).
-3. Later: store the event log in Postgres instead of a JSON-lines file; backfill from transactions.
-4. Watch emberian/pqtlsn#1; drop the workaround in `scripts/local-demo.sh` once the demo is fixed.
+1. Run the demo in a loop; explorer milestone 1 page (agree on a dregg-matching colour palette first).
+2. Later: store the event log in Postgres instead of a JSON-lines file; backfill from transactions.
+3. Watch emberian/pqtlsn#1; drop the workaround in `scripts/local-demo.sh` once the demo is fixed.
 
 ## Open questions
 

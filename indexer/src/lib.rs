@@ -3,6 +3,8 @@
 
 use pqtlsn_sol_wire::account::{self, request as rq, seat as st};
 
+#[cfg(feature = "json")]
+pub mod json;
 #[cfg(feature = "rpc")]
 pub mod rpc;
 
