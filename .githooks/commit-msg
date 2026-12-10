@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Scan the commit message too (it is public on GitHub).
+"$(dirname "$0")/scan-secrets.sh" "$1"

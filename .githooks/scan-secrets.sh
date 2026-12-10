@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Blocks commits that contain secrets or personal data.
+# Usage: scan-secrets.sh <file-with-text-to-scan>
+# Extra private words (names, emails, ...) can be listed one per line in
+# .git/private-words, which lives inside .git and is never committed.
+set -u
+input="$1"
+words="$(git rev-parse --git-dir)/private-words"
+found=$(WORDS="$words" perl -ne '
+  BEGIN {
+    @pat = (
+      ["private key",       qr/-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+      ["api key (sk-)",     qr/\bsk-[A-Za-z0-9_-]{20,}/],
+      ["xai api key",       qr/\bxai-[A-Za-z0-9]{20,}/],
+      ["github token",      qr/\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/],
+      ["aws key",           qr/\bAKIA[0-9A-Z]{16}\b/],
+      ["google api key",    qr/\bAIza[0-9A-Za-z_-]{35}\b/],
+      ["api key in url",    qr/[?&](api[-_]?key|token|secret)=[A-Za-z0-9_-]{16,}/i],
+      ["solana keypair",    qr/\[\s*\d{1,3}(\s*,\s*\d{1,3}){63}\s*\]/],
+      ["ssn-like number",   qr/\b\d{3}-\d{2}-\d{4}\b/],
+      ["home path",         qr{/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+}],
+      ["email address",     qr/\b[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com\b|anthropic\.com\b|example\.(com|org)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/],
+    );
+    if (open(my $w, "<", $ENV{WORDS})) {
+      while (my $l = <$w>) { chomp $l; next unless length $l; push @pat, ["private word", qr/\Q$l\E/i]; }
+    }
+  }
+  for my $p (@pat) { if ($_ =~ $p->[1]) { print "$p->[0] (line $.)\n"; last } }
+' "$input")
+if [ -n "$found" ]; then
+  echo "BLOCKED: possible secret or personal data:" >&2
+  echo "$found" | sort -u >&2
+  exit 1
+fi
+exit 0

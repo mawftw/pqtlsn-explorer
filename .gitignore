@@ -1,0 +1,40 @@
+# secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.seed
+.secrets/
+secrets/
+
+# solana keypairs and wallets (never commit)
+*keypair*.json
+id.json
+wallet*.json
+payer.json
+program.json
+owner.json
+
+# local validator data and test runs
+test-ledger/
+ledger/
+*.log
+
+# upstream reference checkout (read-only, not ours)
+reference/
+
+# build output
+target/
+node_modules/
+dist/
+pkg/
+
+# os/editor
+.DS_Store
+.vscode/
+.idea/
+
+# private notes (may be non-English, never committed)
+notes/
+research/

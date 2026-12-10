@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Scan only the lines being added in this commit.
+tmp=$(mktemp)
+git diff --cached -U0 --no-color | grep '^+' | grep -v '^+++' > "$tmp"
+"$(dirname "$0")/scan-secrets.sh" "$tmp"; rc=$?
+rm -f "$tmp"; exit $rc
