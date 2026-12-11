@@ -1,12 +1,19 @@
 # pqtlsn-explorer
 
-An explorer for [sol-pqtlsn](https://github.com/emberian/pqtlsn) requests, seats and fees. Later, an escrow
-that releases funds when an HTTPS API returns a value.
+A lasting index and stats for [sol-pqtlsn](https://github.com/emberian/pqtlsn), the post-quantum TLS notary
+on Solana: every request and seat change kept for good, and what that history says (request volume, how
+requests ended, how often each seat released what was sealed under it, fees paid at settlement).
 
-Early work in progress. sol-pqtlsn is not deployed to a public cluster yet, so everything here runs against a
-local validator.
+This is an independent community project, not part of pqtlsn and not run by its author. It complements
+upstream's own [explorer](https://emberian.github.io/pqtlsn/sol/explorer/), which reads the chain live and
+keeps nothing; this project keeps the history that a live page cannot. All decoding goes through upstream's
+`pqtlsn-sol-wire` crate. Every number comes from public chain data and can be checked against the ledger.
 
-See [`STATUS.md`](STATUS.md) for progress.
+Early work in progress, running against sol-pqtlsn's devnet deployment and a local validator. See
+[`STATUS.md`](STATUS.md) for progress.
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your
+option, like upstream.
 
 ## Run it locally
 

@@ -66,8 +66,7 @@ _Last updated: 2026-12-10_
    fees), in the dregg palette.
 2. If the index grows large: store each address once and point at it (the `ix.accounts` JSON is now
    most of the file).
-3. Show the help through shipped work; no new messages upstream for now (maintainer's decision).
-4. Drop our demo workaround once the local demo is re-verified at the new upstream.
+3. Drop our demo workaround once the local demo is re-verified at the new upstream.
 
 ## Open questions
 
