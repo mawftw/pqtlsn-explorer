@@ -92,6 +92,39 @@ fn run() -> Res<()> {
             Ok(format!("  {:<17} {units:>14.2}  in {n:>3} settlements  (mint {})", r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         },
     )?;
+
+    // Every transaction a request took, failed ones too (a failed transaction still pays its fee),
+    // by who paid for it: the prover (whoever committed the response), the requester (whoever paid
+    // for its creation), both (a request proved by its own requester), or someone else (anyone may
+    // open, settle or close). Rent a party put down and got back nets out of its SOL change.
+    println!("\nWhat a request cost each party in SOL (average per request the party took part in)");
+    rows(
+        &db,
+        "WITH parts AS (SELECT DISTINCT i.request, t.id, t.payer, t.fee, t.compute_units, t.payer_delta
+                        FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IS NOT NULL),
+         prover AS (SELECT i.request, MAX(json_extract(i.accounts, '$.submitter')) AS who
+                    FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'COMMIT' GROUP BY 1),
+         requester AS (SELECT i.request, MAX(json_extract(i.accounts, '$.payer')) AS who
+                       FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'CREATE_REQUEST' GROUP BY 1),
+         per AS (SELECT p.request,
+                        CASE WHEN p.payer = pr.who AND p.payer = rq.who THEN 'requester proving itself'
+                             WHEN p.payer = pr.who THEN 'prover'
+                             WHEN p.payer = rq.who THEN 'requester'
+                             ELSE 'someone else' END AS role,
+                        COUNT(*) AS txs, SUM(p.fee) AS fees, SUM(p.payer_delta) AS net, SUM(p.compute_units) AS cu
+                 FROM parts p LEFT JOIN prover pr USING (request) LEFT JOIN requester rq USING (request)
+                 GROUP BY 1, 2)
+         SELECT role, COUNT(*), AVG(txs), AVG(fees), AVG(net), AVG(cu) FROM per GROUP BY role ORDER BY 2 DESC",
+        |r| {
+            let (n, txs, fees, net, cu): (i64, f64, f64, f64, f64) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?);
+            Ok(format!(
+                "  {:<25} in {n:>3} requests: {txs:>4.1} transactions, fees {:.6} SOL, net SOL change {:+.6} (rent included), {cu:>7.0} compute units",
+                r.get::<_, String>(0)?,
+                fees / 1e9,
+                net / 1e9
+            ))
+        },
+    )?;
     Ok(())
 }
 

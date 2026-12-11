@@ -31,7 +31,8 @@ Stop the demo loop with Ctrl-C, then the validator with `kill "$(cat .local/vali
 
 The index is one SQLite file. `backfill` reads a program's past from the ledger into it (every
 transaction that called it; a rerun only adds new ones), `watch` adds every account change as it
-happens, and `stats` prints what the index says (volume, outcomes, seat reliability, fees):
+happens, and `stats` prints what the index says (volume, outcomes, seat reliability, fees, and what a
+request cost each party in SOL):
 
 ```sh
 cargo run --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc https://api.devnet.solana.com --program <id> --db .local/devnet.db

@@ -51,6 +51,14 @@ _Last updated: 2026-12-10_
   (45 proved and released, 4 settled without a proof, 2 sealed and never released), 8 seats with their
   release rate, fees paid at settlement by role. About 0.9 KB per transaction (434 KB in all).
 
+- 2026-12-11: each transaction also keeps its fee payer, fee, compute units and the payer's whole SOL
+  change, and `stats` prints what a request cost each party: upstream's `BUILDING.md` lists "a measured
+  picture of what a prover spends per request against what it is offered" as missing. On devnet (634
+  transactions, 77 requests): a pool prover took 5.6 transactions per request, 0.000028 SOL in fees and
+  -0.000484 SOL net with rent, and was paid on average 2,070 test DREGG; a requester proving itself took
+  6.7 transactions and -0.000958 SOL net. `OPEN` (about 462k compute units) and `RELEASE` (about 219k) are
+  the heavy steps. The repository is public, under MIT or Apache-2.0 like upstream.
+
 ## Upstream on 2026-12-10
 
 - 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at

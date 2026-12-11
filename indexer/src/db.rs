@@ -17,7 +17,13 @@ CREATE TABLE IF NOT EXISTS tx (
     program    TEXT NOT NULL,
     slot       INTEGER NOT NULL,
     block_time INTEGER,
-    ok         INTEGER NOT NULL
+    ok         INTEGER NOT NULL,
+    -- What the transaction cost whoever paid for it: the fee payer, the fee (lamports), the compute
+    -- units it used, and the payer's whole SOL change (fee plus rent deposited or returned).
+    payer         TEXT NOT NULL,
+    fee           INTEGER NOT NULL,
+    compute_units INTEGER,
+    payer_delta   INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ix (
     tx        INTEGER NOT NULL REFERENCES tx(id),
@@ -76,6 +82,10 @@ pub struct Tx<'a> {
     pub slot: u64,
     pub block_time: Option<i64>,
     pub ok: bool,
+    pub payer: &'a str,
+    pub fee: u64,
+    pub compute_units: Option<u64>,
+    pub payer_delta: i64,
 }
 
 pub struct Ix {
@@ -96,8 +106,9 @@ pub struct TokenChange {
 pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange]) -> Res<()> {
     let s = db.transaction().map_err(|e| e.to_string())?;
     s.execute(
-        "INSERT INTO tx (signature, program, slot, block_time, ok) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![t.signature, t.program, t.slot, t.block_time, t.ok],
+        "INSERT INTO tx (signature, program, slot, block_time, ok, payer, fee, compute_units, payer_delta)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![t.signature, t.program, t.slot, t.block_time, t.ok, t.payer, t.fee, t.compute_units, t.payer_delta],
     )
     .map_err(|e| e.to_string())?;
     let id = s.last_insert_rowid();

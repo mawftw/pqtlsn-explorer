@@ -75,7 +75,20 @@ fn run() -> Res<()> {
         let keys = account_keys(&tx);
         let ixs = program_instructions(&tx, &keys, &program, &layouts);
         let ok = tx["meta"]["err"].is_null();
-        let t = Tx { signature: sig, program: &program, slot: tx["slot"].as_u64().unwrap_or(0), block_time: tx["blockTime"].as_i64(), ok };
+        let meta = &tx["meta"];
+        // The fee payer is the first account key; its balance change is fee plus rent moved.
+        let payer_delta = meta["postBalances"][0].as_i64().zip(meta["preBalances"][0].as_i64()).map_or(0, |(post, pre)| post - pre);
+        let t = Tx {
+            signature: sig,
+            program: &program,
+            slot: tx["slot"].as_u64().unwrap_or(0),
+            block_time: tx["blockTime"].as_i64(),
+            ok,
+            payer: keys.first().copied().unwrap_or(""),
+            fee: meta["fee"].as_u64().unwrap_or(0),
+            compute_units: meta["computeUnitsConsumed"].as_u64(),
+            payer_delta,
+        };
         db::add_tx(&mut db, &t, &ixs, &token_changes(&tx, &keys))?;
         for ix in &ixs {
             let subject = ix.accounts.get("request").or_else(|| ix.accounts.get("seat")).and_then(Value::as_str).unwrap_or("");
