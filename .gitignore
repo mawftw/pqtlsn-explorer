@@ -39,3 +39,8 @@ pkg/
 notes/
 research/
 .local/
+
+# the index (SQLite) and its write-ahead files
+*.db
+*.db-wal
+*.db-shm

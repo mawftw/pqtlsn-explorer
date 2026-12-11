@@ -1,0 +1,149 @@
+//! The index: one SQLite file that `backfill` and `watch` both write and `stats` reads.
+//!
+//! What it keeps is what history and stats need, decoded, not every byte: a transaction once, each
+//! program instruction with its accounts named, the token balance changes of each transaction, and
+//! each account change as its decoded JSON. Raw bytes are kept only for the last version of each
+//! account (enough to decode it again when a layout changes); the ledger still holds the rest, and
+//! `backfill` can read it again.
+
+use crate::rpc::Res;
+use rusqlite::{params, Connection, OptionalExtension};
+
+const SCHEMA: &str = "
+-- A signature is 88 characters: kept once here, other tables point at `id`.
+CREATE TABLE IF NOT EXISTS tx (
+    id         INTEGER PRIMARY KEY,
+    signature  TEXT NOT NULL UNIQUE,
+    program    TEXT NOT NULL,
+    slot       INTEGER NOT NULL,
+    block_time INTEGER,
+    ok         INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ix (
+    tx        INTEGER NOT NULL REFERENCES tx(id),
+    pos       INTEGER NOT NULL,
+    name      TEXT NOT NULL,
+    tag       INTEGER NOT NULL,
+    request   TEXT,
+    seat      TEXT,
+    accounts  TEXT NOT NULL,
+    PRIMARY KEY (tx, pos)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_request ON ix(request);
+CREATE TABLE IF NOT EXISTS token_change (
+    tx        INTEGER NOT NULL REFERENCES tx(id),
+    account   TEXT NOT NULL,
+    mint      TEXT NOT NULL,
+    decimals  INTEGER NOT NULL,
+    delta     INTEGER NOT NULL,
+    PRIMARY KEY (tx, account)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS change (
+    program TEXT NOT NULL,
+    address TEXT NOT NULL,
+    slot    INTEGER NOT NULL,
+    kind    TEXT NOT NULL,
+    decoded TEXT NOT NULL,
+    PRIMARY KEY (address, slot)
+);
+CREATE TABLE IF NOT EXISTS raw (
+    address  TEXT PRIMARY KEY,
+    slot     INTEGER NOT NULL,
+    lamports INTEGER NOT NULL,
+    data     BLOB NOT NULL
+);
+";
+
+pub fn open(path: &str) -> Res<Connection> {
+    let db = Connection::open(path).map_err(|e| format!("{path}: {e}"))?;
+    // WAL lets `stats` read while `watch` writes.
+    db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+    db.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    Ok(db)
+}
+
+/// Whether a transaction is already in the index.
+pub fn has_tx(db: &Connection, signature: &str) -> Res<bool> {
+    db.query_row("SELECT 1 FROM tx WHERE signature = ?1", [signature], |_| Ok(()))
+        .optional()
+        .map(|r| r.is_some())
+        .map_err(|e| e.to_string())
+}
+
+pub struct Tx<'a> {
+    pub signature: &'a str,
+    pub program: &'a str,
+    pub slot: u64,
+    pub block_time: Option<i64>,
+    pub ok: bool,
+}
+
+pub struct Ix {
+    pub name: String,
+    pub tag: u8,
+    /// Role (from the wire crate's account list) to address.
+    pub accounts: serde_json::Map<String, serde_json::Value>,
+}
+
+pub struct TokenChange {
+    pub account: String,
+    pub mint: String,
+    pub decimals: u8,
+    pub delta: i64,
+}
+
+/// One transaction with its program instructions and token balance changes, all or nothing.
+pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange]) -> Res<()> {
+    let s = db.transaction().map_err(|e| e.to_string())?;
+    s.execute(
+        "INSERT INTO tx (signature, program, slot, block_time, ok) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![t.signature, t.program, t.slot, t.block_time, t.ok],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = s.last_insert_rowid();
+    for (pos, ix) in ixs.iter().enumerate() {
+        let role = |r: &str| ix.accounts.get(r).and_then(|v| v.as_str()).map(String::from);
+        s.execute(
+            "INSERT INTO ix (tx, pos, name, tag, request, seat, accounts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, pos, ix.name, ix.tag, role("request"), role("seat"), serde_json::Value::Object(ix.accounts.clone()).to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    for c in tokens {
+        s.execute(
+            "INSERT INTO token_change (tx, account, mint, decimals, delta) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, c.account, c.mint, c.decimals, c.delta],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    s.commit().map_err(|e| e.to_string())
+}
+
+/// One account change seen by `watch`: kept unless it decodes the same as the last one kept for
+/// that address (a restart reads every account again). The raw bytes replace the previous ones,
+/// except on close, which has none.
+pub fn add_change(db: &Connection, program: &str, address: &str, slot: u64, lamports: u64, data: &[u8], decoded: &serde_json::Value) -> Res<bool> {
+    let kind = decoded["kind"].as_str().unwrap_or("").to_string();
+    let decoded = decoded.to_string();
+    let last: Option<String> = db
+        .query_row("SELECT decoded FROM change WHERE address = ?1 ORDER BY slot DESC LIMIT 1", [address], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if lamports > 0 {
+        db.execute(
+            "INSERT INTO raw (address, slot, lamports, data) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(address) DO UPDATE SET slot = ?2, lamports = ?3, data = ?4 WHERE ?2 >= slot",
+            params![address, slot, lamports, data],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if last.as_deref() == Some(decoded.as_str()) {
+        return Ok(false);
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO change (program, address, slot, kind, decoded) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![program, address, slot, kind, decoded],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}

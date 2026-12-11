@@ -45,6 +45,12 @@ _Last updated: 2026-12-10_
   account still exists. 36 ran the self-proved path to the end, 6 the pool path (with `Claim`), 2 were
   sealed and never released (seat silent), 2 settled without a commit, 1 went through a fact.
 
+- 2026-12-11: the index is one SQLite file (`indexer/src/db.rs`): transactions, program instructions,
+  token balance changes, decoded account changes, and raw bytes only for each account's last version.
+  `backfill --db` and `watch --db` write it; `stats` reads it. On devnet: 469 transactions, 51 requests
+  (45 proved and released, 4 settled without a proof, 2 sealed and never released), 8 seats with their
+  release rate, fees paid at settlement by role. About 0.9 KB per transaction (434 KB in all).
+
 ## Upstream on 2026-12-10
 
 - 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at
@@ -56,9 +62,10 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Store `watch` and `backfill` output in one SQLite file (simpler than Postgres on a laptop; move to
-   Postgres on a VPS if needed), and derive per-request and per-seat history from it.
-2. A small read API, then stats pages: seat releases and silences over time, fee totals, request volume.
+1. A small read API over the index, then a stats page in `web/` (volume, outcomes, seat reliability,
+   fees), in the dregg palette.
+2. If the index grows large: store each address once and point at it (the `ix.accounts` JSON is now
+   most of the file).
 3. Show the help through shipped work; no new messages upstream for now (maintainer's decision).
 4. Drop our demo workaround once the local demo is re-verified at the new upstream.
 

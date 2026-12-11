@@ -1,18 +1,18 @@
 //! Read the program's past from the ledger: every transaction that called it, oldest first, and in
 //! each the program's instructions with their accounts named.
 //!
-//!   backfill --program ID [--rpc URL] [--out FILE]
+//!   backfill --program ID [--rpc URL] [--db FILE]
 //!
 //! A request account is gone once closed, but the transactions that created, committed, released,
 //! settled and closed it stay in the ledger, so its life can be read back even if no watcher ran
-//! at the time. Each instruction is one JSON line in FILE; a transaction already in FILE is not
-//! read again, so a second run only adds what is new. Instruction names and account lists come from
-//! `layouts.json`, generated from the wire crate (`scripts/gen-layouts.sh`).
+//! at the time. Each transaction goes into the index (`db.rs`) with its program instructions and its
+//! token balance changes; a transaction already there is not read again, so a second run only adds
+//! what is new. Instruction names and account lists come from `layouts.json`, generated from the
+//! wire crate (`scripts/gen-layouts.sh`).
 
+use pqtlsn_explorer_indexer::db::{self, Ix, TokenChange, Tx};
 use pqtlsn_explorer_indexer::rpc::{call, Res};
 use serde_json::{json, Value};
-use std::collections::HashSet;
-use std::io::{BufRead, Write};
 
 const LAYOUTS: &str = include_str!("../../layouts.json");
 /// A public endpoint limits how fast one address may ask: a short pause between calls.
@@ -28,13 +28,11 @@ fn main() {
 fn run() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let program = arg("--program").ok_or("usage: backfill --program ID [--rpc URL] [--out FILE]")?;
+    let program = arg("--program").ok_or("usage: backfill --program ID [--rpc URL] [--db FILE]")?;
     let rpc = arg("--rpc").unwrap_or_else(|| "http://127.0.0.1:18899".into());
-    let out = arg("--out").unwrap_or_else(|| "history.jsonl".into());
+    let path = arg("--db").unwrap_or_else(|| "index.db".into());
     let layouts: Value = serde_json::from_str(LAYOUTS).map_err(|e| e.to_string())?;
-
-    let seen = read_seen(&out)?;
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&out).map_err(|e| format!("{out}: {e}"))?;
+    let mut db = db::open(&path)?;
 
     // Signatures come newest first, a page of up to 1000 at a time; stop at the first page that
     // reaches transactions already kept.
@@ -51,7 +49,7 @@ fn run() -> Res<()> {
         let n = page.len();
         let mut reached_kept = false;
         for s in page {
-            if seen.contains(s["signature"].as_str().unwrap_or("")) {
+            if db::has_tx(&db, s["signature"].as_str().unwrap_or(""))? {
                 reached_kept = true;
             } else {
                 sigs.push(s);
@@ -63,7 +61,7 @@ fn run() -> Res<()> {
         before = sigs.last().and_then(|s| s["signature"].as_str()).map(String::from);
     }
     sigs.reverse();
-    eprintln!("{} transactions to read ({} already kept)", sigs.len(), seen.len());
+    eprintln!("{} transactions to read", sigs.len());
 
     let (mut n_tx, mut n_ix) = (0, 0);
     for s in &sigs {
@@ -74,43 +72,65 @@ fn run() -> Res<()> {
             eprintln!("{sig}: not available from this endpoint");
             continue;
         }
-        n_tx += 1;
-        for ix in program_instructions(&tx, &program, &layouts) {
-            let line = json!({
-                "slot": tx["slot"],
-                "block_time": tx["blockTime"],
-                "signature": sig,
-                "err": tx["meta"]["err"],
-                "ix": ix.name,
-                "tag": ix.tag,
-                "accounts": ix.accounts,
-            });
-            writeln!(file, "{line}").map_err(|e| e.to_string())?;
+        let keys = account_keys(&tx);
+        let ixs = program_instructions(&tx, &keys, &program, &layouts);
+        let ok = tx["meta"]["err"].is_null();
+        let t = Tx { signature: sig, program: &program, slot: tx["slot"].as_u64().unwrap_or(0), block_time: tx["blockTime"].as_i64(), ok };
+        db::add_tx(&mut db, &t, &ixs, &token_changes(&tx, &keys))?;
+        for ix in &ixs {
             let subject = ix.accounts.get("request").or_else(|| ix.accounts.get("seat")).and_then(Value::as_str).unwrap_or("");
-            let failed = if tx["meta"]["err"].is_null() { "" } else { "  (failed)" };
-            println!("slot {:>10}  {:<16} {subject}{failed}", tx["slot"], ix.name);
-            n_ix += 1;
+            let failed = if ok { "" } else { "  (failed)" };
+            println!("slot {:>10}  {:<16} {subject}{failed}", t.slot, ix.name);
         }
+        n_tx += 1;
+        n_ix += ixs.len();
     }
-    eprintln!("read {n_tx} transactions, kept {n_ix} instructions in {out}");
+    eprintln!("read {n_tx} transactions, kept {n_ix} program instructions in {path}");
     Ok(())
 }
 
-struct Ix {
-    name: String,
-    tag: u8,
-    accounts: serde_json::Map<String, Value>,
+/// The transaction's account keys in index order: the message's, then those loaded from lookup tables.
+fn account_keys(tx: &Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = tx["transaction"]["message"]["accountKeys"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    for k in ["writable", "readonly"] {
+        keys.extend(tx["meta"]["loadedAddresses"][k].as_array().into_iter().flatten().filter_map(Value::as_str));
+    }
+    keys
+}
+
+/// Every token account whose balance the transaction changed, by how much (base units).
+fn token_changes(tx: &Value, keys: &[&str]) -> Vec<TokenChange> {
+    let balances = |k: &str| -> Vec<(usize, String, u8, i128)> {
+        tx["meta"][k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| {
+                let amount = &b["uiTokenAmount"];
+                Some((b["accountIndex"].as_u64()? as usize, b["mint"].as_str()?.to_string(), amount["decimals"].as_u64()? as u8, amount["amount"].as_str()?.parse().ok()?))
+            })
+            .collect()
+    };
+    let (pre, post) = (balances("preTokenBalances"), balances("postTokenBalances"));
+    let mut out: Vec<TokenChange> = Vec::new();
+    for (i, mint, decimals, _) in pre.iter().chain(&post) {
+        let Some(account) = keys.get(*i) else { continue };
+        if out.iter().any(|c| c.account == *account) {
+            continue;
+        }
+        let amount = |l: &[(usize, String, u8, i128)]| l.iter().find(|b| b.0 == *i).map_or(0, |b| b.3);
+        let delta = amount(&post) - amount(&pre);
+        if delta != 0 {
+            out.push(TokenChange { account: account.to_string(), mint: mint.clone(), decimals: *decimals, delta: i64::try_from(delta).unwrap_or(i64::MAX) });
+        }
+    }
+    out
 }
 
 /// The program's instructions in a transaction, top-level and inner (a CPI from another program),
 /// in order, each with its accounts named by the wire crate's list for its tag.
-fn program_instructions(tx: &Value, program: &str, layouts: &Value) -> Vec<Ix> {
-    let msg = &tx["transaction"]["message"];
-    let mut keys: Vec<&str> = msg["accountKeys"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    for k in ["writable", "readonly"] {
-        keys.extend(tx["meta"]["loadedAddresses"][k].as_array().into_iter().flatten().filter_map(Value::as_str));
-    }
-    let top = msg["instructions"].as_array().into_iter().flatten();
+fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Value) -> Vec<Ix> {
+    let top = tx["transaction"]["message"]["instructions"].as_array().into_iter().flatten();
     let inner = tx["meta"]["innerInstructions"].as_array().into_iter().flatten().flat_map(|i| i["instructions"].as_array().into_iter().flatten());
     top.chain(inner)
         .filter(|ix| ix["programIdIndex"].as_u64().and_then(|i| keys.get(i as usize)) == Some(&program))
@@ -139,19 +159,4 @@ fn program_instructions(tx: &Value, program: &str, layouts: &Value) -> Vec<Ix> {
             Some(Ix { name: name.unwrap_or_else(|| format!("tag {tag}")), tag, accounts })
         })
         .collect()
-}
-
-/// The signatures already in FILE.
-fn read_seen(path: &str) -> Res<HashSet<String>> {
-    let Ok(f) = std::fs::File::open(path) else { return Ok(HashSet::new()) };
-    let mut seen = HashSet::new();
-    for line in std::io::BufReader::new(f).lines() {
-        let line = line.map_err(|e| e.to_string())?;
-        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-            if let Some(s) = v["signature"].as_str() {
-                seen.insert(s.to_string());
-            }
-        }
-    }
-    Ok(seen)
 }

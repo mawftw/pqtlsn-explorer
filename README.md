@@ -22,14 +22,15 @@ scripts/local-demo.sh --loop          # a local validator, with the demo running
 
 Stop the demo loop with Ctrl-C, then the validator with `kill "$(cat .local/validator.pid)"`.
 
-To read a program's past from the ledger (every transaction that called it; a rerun only adds new ones):
+The index is one SQLite file. `backfill` reads a program's past from the ledger into it (every
+transaction that called it; a rerun only adds new ones), `watch` adds every account change as it
+happens, and `stats` prints what the index says (volume, outcomes, seat reliability, fees):
 
 ```sh
-cargo run --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc https://api.devnet.solana.com --program <id> --out .local/history.jsonl
+cargo run --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc https://api.devnet.solana.com --program <id> --db .local/devnet.db
+cargo run --release -p pqtlsn-explorer-indexer --bin watch -- --rpc https://api.devnet.solana.com --ws wss://api.devnet.solana.com --program <id> --db .local/devnet.db
+cargo run --release -p pqtlsn-explorer-indexer --bin stats -- --db .local/devnet.db
 ```
 
-To keep a permanent log of every account change, run the indexer next to it:
-
-```sh
-cargo run --release -p pqtlsn-explorer-indexer --bin watch -- --program "$(cat .local/program.id)" --out .local/events.jsonl
-```
+Against the local demo, leave out `--rpc` and `--ws` and use `--program "$(cat .local/program.id)"`. `watch --out
+FILE` also writes each change as a JSON line with its raw bytes, the input of `scripts/check-wasm.mjs`.

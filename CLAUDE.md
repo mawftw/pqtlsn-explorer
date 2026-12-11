@@ -53,7 +53,7 @@ two-sided escrow (`sol/escrow`). We do not rebuild either.
   - Subscribes to program account changes: `programSubscribe` locally, Yellowstone gRPC or Helius on a public
     cluster.
   - Snapshots every change and backfills from transactions.
-- **Storage:** Postgres, with a small read API on top.
+- **Storage:** one SQLite file (`indexer/src/db.rs`), with a small read API on top. Postgres only if a VPS needs it.
 - **Frontend:** Vite + TypeScript. Live accounts are decoded in the browser with the wire crate built to wasm;
   history comes from the API.
 

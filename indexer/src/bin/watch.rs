@@ -1,14 +1,16 @@
 //! Keep every change to the program's accounts, as it happens.
 //!
-//!   watch --program ID [--rpc URL] [--ws URL] [--out FILE]
+//!   watch --program ID [--rpc URL] [--ws URL] [--db FILE] [--out FILE]
 //!
 //! Subscribes with `programSubscribe` at `confirmed` first, then reads every account once
-//! (`getProgramAccounts`), so nothing that changes between the two is lost. Each change is one JSON
-//! line in FILE: the slot, the address, what it decodes to, and the raw bytes (base64), so the log
-//! can be decoded again when a layout changes. Closed accounts are recorded too: a request account
-//! vanishes when it is closed, and this log is then the only trace of it.
+//! (`getProgramAccounts`), so nothing that changes between the two is lost. Each change goes into
+//! the index (`db.rs`) decoded, with the account's latest raw bytes, so it can be decoded again when
+//! a layout changes. Closed accounts are recorded too: a request account vanishes when it is closed.
+//! With `--out`, each change is also one JSON line in FILE with its raw bytes (base64), the input of
+//! `scripts/check-wasm.mjs`.
 
 use base64::Engine;
+use pqtlsn_explorer_indexer::db;
 use pqtlsn_explorer_indexer::rpc::{describe, parse_account, program_accounts, summary, Account, Res};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -25,15 +27,15 @@ fn main() {
 fn run() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let program = arg("--program").ok_or("usage: watch --program ID [--rpc URL] [--ws URL] [--out FILE]")?;
+    let program = arg("--program").ok_or("usage: watch --program ID [--rpc URL] [--ws URL] [--db FILE] [--out FILE]")?;
     let rpc = arg("--rpc").unwrap_or_else(|| "http://127.0.0.1:18899".into());
     let ws = arg("--ws").unwrap_or_else(|| "ws://127.0.0.1:18900".into());
-    let out = arg("--out").unwrap_or_else(|| "events.jsonl".into());
-
-    let mut log = Log {
-        file: std::fs::OpenOptions::new().create(true).append(true).open(&out).map_err(|e| format!("{out}: {e}"))?,
-        last: HashMap::new(),
+    let path = arg("--db").unwrap_or_else(|| "index.db".into());
+    let file = match arg("--out") {
+        Some(out) => Some(std::fs::OpenOptions::new().create(true).append(true).open(&out).map_err(|e| format!("{out}: {e}"))?),
+        None => None,
     };
+    let mut log = Log { db: db::open(&path)?, program: program.clone(), file, last: HashMap::new() };
 
     let (mut socket, _) = tungstenite::connect(ws.as_str()).map_err(|e| format!("{ws}: {e}"))?;
     let sub = json!({
@@ -41,7 +43,7 @@ fn run() -> Res<()> {
         "params": [program, { "encoding": "base64", "commitment": "confirmed" }],
     });
     socket.send(Message::Text(sub.to_string().into())).map_err(|e| e.to_string())?;
-    eprintln!("subscribed to {program} at {ws}, writing {out}");
+    eprintln!("subscribed to {program} at {ws}, writing {path}");
 
     // A closed account is no longer the program's, so `programSubscribe` never reports the close.
     // Each account seen also gets its own `accountSubscribe`, which does.
@@ -112,7 +114,9 @@ impl Subs {
 }
 
 struct Log {
-    file: std::fs::File,
+    db: rusqlite::Connection,
+    program: String,
+    file: Option<std::fs::File>,
     /// The last bytes kept per address, so an unchanged account is not written twice.
     last: HashMap<String, (u64, Vec<u8>)>,
 }
@@ -124,15 +128,18 @@ impl Log {
             return Ok(());
         }
         let d = describe(a);
-        let line = json!({
-            "slot": slot,
-            "source": source,
-            "address": a.address,
-            "lamports": a.lamports,
-            "account": d,
-            "data": base64::engine::general_purpose::STANDARD.encode(&a.data),
-        });
-        writeln!(self.file, "{line}").map_err(|e| e.to_string())?;
+        db::add_change(&self.db, &self.program, &a.address, slot, a.lamports, &a.data, &d)?;
+        if let Some(file) = &mut self.file {
+            let line = json!({
+                "slot": slot,
+                "source": source,
+                "address": a.address,
+                "lamports": a.lamports,
+                "account": d,
+                "data": base64::engine::general_purpose::STANDARD.encode(&a.data),
+            });
+            writeln!(file, "{line}").map_err(|e| e.to_string())?;
+        }
         println!("slot {slot:>6}  {}", summary(a, &d));
         self.last.insert(a.address.clone(), now);
         Ok(())
