@@ -8,6 +8,8 @@ pub mod json;
 #[cfg(feature = "rpc")]
 pub mod db;
 #[cfg(feature = "rpc")]
+pub mod ledger;
+#[cfg(feature = "rpc")]
 pub mod rpc;
 
 /// A request account (`PQSLREQ*`), decoded.
