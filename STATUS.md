@@ -63,7 +63,8 @@ _Last updated: 2026-12-10_
   `stats --json`: outcomes, seat release rates, cost per party, compute units per step, fees, volume. Every
   address links to the Solana explorer. The workflow `.github/workflows/stats.yml` (manual trigger only for
   now) rebuilds it on GitHub Actions, keeping the index in the Actions cache.
-- 2026-12-11: published at https://mawftw.github.io/pqtlsn-explorer/, rebuilt hourly. The Pages build holds
+- 2026-12-11: published at https://mawftw.github.io/pqtlsn-explorer/, meant to be rebuilt hourly (see the
+  checkpoint below: the schedule has not fired yet). The Pages build holds
   only the stats page (no wasm), and the workflow refuses to publish a build that contains a local path.
   `scripts/build-wasm.sh` remaps source paths, which the compiler otherwise embeds in the wasm.
 
@@ -120,6 +121,30 @@ _Last updated: 2026-12-10_
   new focus.
 - emberian/pqtlsn#1 (the demo's missing `close_buffer`) is fixed upstream by `close_settled` (251d806); the
   issue has no reply and is still open.
+
+## Checkpoint 2026-12-11, 16:00 UTC
+
+- **Our side.** `main` is clean and pushed; the last eight workflow runs all succeeded. But every run so far
+  was started by hand: the hourly `schedule` (added in c1038e0, 07:46 UTC) has not fired once in eight
+  hours. The page is still current only because devnet had no sol-pqtlsn transaction after 08:18 UTC.
+- **Devnet.** Unchanged: sol-pqtlsn is still the build of `c93de48`, last deployed at slot 531819344
+  (06:53 UTC); 92 requests, 37 seats, 746 transactions.
+- **Upstream `main`**, 7 commits after 5add477, up to a77ef76 (12:32 UTC), none deployed:
+  - the Solana crates moved into the `sol` workspace (`crates/pqtlsn-sol-wire` is now `sol/wire`, be439d1);
+  - the notary's crates no longer reach sol-pqtlsn (4a5eba3); the statement is `pqtlsn/statement` v1,
+    355 bytes (was 482), so `COMMIT` data is 360 bytes (was 487); a new context hash binds program, seat
+    genesis, request and submitter, and upstream's explorer recomputes it;
+  - the CLI split in two (a77ef76): `pqtlsn` is the notary alone, `pqtlsn-sol` is everything Solana
+    (`ask`, `request`, `seat`, `prover`, `escrow`, `feeds`, `lockfile`, `sentry`, `consumer`); sentry
+    and consumer have new magics (`PQRSNTR2`, `PQSLCON7`);
+  - the seat relay is back without WebRTC (0d3ad2f).
+  - `docs/BUILDING.md`'s missing list for an explorer and for provers is unchanged.
+  - For our pin: the main-branch wire crate reads devnet's 487-byte `COMMIT`s no longer, so the pin stays
+    at 9152265 until devnet is redeployed from main; then bump it (the crate's path moved, its name did not).
+- **emberian/pqtlsn#1** (ours) is still open with no reply. The new client's `finish.rs` says the prover
+  closes its own buffer, which is what the issue asked for.
+- **Elsewhere.** Only `dregg-winter-workshop` (panzk sem_vm, dsig-binfield) and `dsig-v2` moved; nothing
+  else on Solana.
 
 ## Next
 
