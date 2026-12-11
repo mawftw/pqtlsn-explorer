@@ -22,6 +22,12 @@ scripts/local-demo.sh --loop          # a local validator, with the demo running
 
 Stop the demo loop with Ctrl-C, then the validator with `kill "$(cat .local/validator.pid)"`.
 
+To read a program's past from the ledger (every transaction that called it; a rerun only adds new ones):
+
+```sh
+cargo run --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc https://api.devnet.solana.com --program <id> --out .local/history.jsonl
+```
+
 To keep a permanent log of every account change, run the indexer next to it:
 
 ```sh

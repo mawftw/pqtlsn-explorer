@@ -27,3 +27,7 @@ required-features = ["rpc"]
 [[bin]]
 name = "watch"
 required-features = ["rpc"]
+
+[[bin]]
+name = "backfill"
+required-features = ["rpc"]

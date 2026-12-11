@@ -37,6 +37,13 @@ _Last updated: 2026-12-10_
   `snapshot` and `watch` speak HTTPS/WSS and run against devnet: 24 accounts read (1 request, 10 seats,
   11 `PQSLKEY1` key records, 1 buffer), wasm parity 24 of 24. The local demo script is not re-verified at
   this upstream commit.
+- `backfill` binary: reads every transaction that called the program (`getSignaturesForAddress`, then
+  `getTransaction`, oldest first, retrying on HTTP 429), names each program instruction and its accounts from
+  `indexer/layouts.json` (generated from the wire crate by `scripts/gen-layouts.sh`, retired `CreateRequest`
+  tags included), and appends one JSON line per instruction; a rerun only adds new transactions. On devnet:
+  457 transactions, 447 program instructions, 50 requests rebuilt from the ledger though only 1 request
+  account still exists. 36 ran the self-proved path to the end, 6 the pool path (with `Claim`), 2 were
+  sealed and never released (seat silent), 2 settled without a commit, 1 went through a fact.
 
 ## Upstream on 2026-12-10
 
@@ -49,11 +56,11 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Run `watch` against devnet on a machine that stays up, and store events in Postgres instead of a
-   JSON-lines file; backfill closed requests from transactions.
+1. Store `watch` and `backfill` output in one SQLite file (simpler than Postgres on a laptop; move to
+   Postgres on a VPS if needed), and derive per-request and per-seat history from it.
 2. A small read API, then stats pages: seat releases and silences over time, fee totals, request volume.
-3. Ask upstream whether this complements their explorer (draft note pending the maintainer's send).
-4. Close or comment on emberian/pqtlsn#1 (maintainer's call); drop our demo workaround once re-verified.
+3. Show the help through shipped work; no new messages upstream for now (maintainer's decision).
+4. Drop our demo workaround once the local demo is re-verified at the new upstream.
 
 ## Open questions
 

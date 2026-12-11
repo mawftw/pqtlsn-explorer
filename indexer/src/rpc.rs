@@ -25,15 +25,36 @@ pub fn program_accounts(rpc: &str, program: &str, magic: Option<&[u8; 8]>) -> Re
     if let Some(m) = magic {
         cfg["filters"] = json!([{ "memcmp": { "offset": 0, "bytes": bs58::encode(m).into_string() } }]);
     }
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "getProgramAccounts", "params": [program, cfg] });
-    let resp: Value = ureq::post(rpc).send_json(body).map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
-    if let Some(err) = resp.get("error") {
-        return Err(format!("getProgramAccounts: {err}"));
-    }
-    let slot = resp["result"]["context"]["slot"].as_u64().ok_or("getProgramAccounts: no slot")?;
-    let list = resp["result"]["value"].as_array().ok_or("getProgramAccounts: no result")?;
+    let result = call(rpc, "getProgramAccounts", json!([program, cfg]))?;
+    let slot = result["context"]["slot"].as_u64().ok_or("getProgramAccounts: no slot")?;
+    let list = result["value"].as_array().ok_or("getProgramAccounts: no result")?;
     let accounts = list.iter().map(|a| parse_account(&a["pubkey"], &a["account"])).collect::<Res<_>>()?;
     Ok((slot, accounts))
+}
+
+/// One JSON-RPC call, its `result`. A public endpoint answers HTTP 429 when asked too fast: wait
+/// (its `Retry-After`, else a pause that doubles) and ask again, up to eight times.
+pub fn call(rpc: &str, method: &str, params: Value) -> Res<Value> {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let mut wait = std::time::Duration::from_millis(500);
+    for _ in 0..8 {
+        match ureq::post(rpc).send_json(body.clone()) {
+            Ok(r) => {
+                let v: Value = r.into_json().map_err(|e| e.to_string())?;
+                if let Some(err) = v.get("error") {
+                    return Err(format!("{method}: {err}"));
+                }
+                return Ok(v["result"].clone());
+            }
+            Err(ureq::Error::Status(429, r)) => {
+                let after = r.header("retry-after").and_then(|s| s.parse::<u64>().ok()).map(std::time::Duration::from_secs);
+                std::thread::sleep(after.unwrap_or(wait));
+                wait = (wait * 2).min(std::time::Duration::from_secs(30));
+            }
+            Err(e) => return Err(format!("{method}: {e}")),
+        }
+    }
+    Err(format!("{method}: still refused (HTTP 429) after eight tries"))
 }
 
 /// An account from an RPC `{ pubkey, account: { lamports, data: [b64, "base64"] } }` pair.

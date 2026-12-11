@@ -1,0 +1,134 @@
+{
+ "rev": "91522650c594aa58c2f7d885721fc8b1475c3492",
+ "tags": {
+  "CREATE_SEAT": 31,
+  "ROTATE_SEAT_ROOT": 32,
+  "CREATE_REQUEST": 47,
+  "CLAIM": 7,
+  "COMMIT": 8,
+  "RELEASE": 33,
+  "WRITE": 23,
+  "SEAL": 24,
+  "OPEN": 25,
+  "CLOSE_BUFFER": 26,
+  "SETTLE": 12,
+  "CLOSE_REQUEST": 13,
+  "EXPIRE_SEAT": 34,
+  "CLOSE_SEAT": 35,
+  "POST_FACT": 28,
+  "FACT_RELEASE": 36
+ },
+ "accounts": {
+  "CREATE_SEAT": [
+   "owner s w",
+   "seat w",
+   "key w",
+   "system"
+  ],
+  "ROTATE_SEAT_ROOT": [
+   "payer s w",
+   "seat w",
+   "key w",
+   "system"
+  ],
+  "CREATE_REQUEST": [
+   "payer s w",
+   "requester s",
+   "request w",
+   "escrow w",
+   "seat",
+   "requester_token w",
+   "mint",
+   "token_program",
+   "system",
+   "builder_token"
+  ],
+  "CLAIM": [
+   "prover s",
+   "request w"
+  ],
+  "COMMIT": [
+   "submitter s",
+   "request w",
+   "seat",
+   "buffer w"
+  ],
+  "RELEASE": [
+   "payer s",
+   "request w",
+   "seat w"
+  ],
+  "WRITE": [
+   "submitter s",
+   "request",
+   "buffer w"
+  ],
+  "SEAL": [
+   "submitter s",
+   "request w",
+   "buffer"
+  ],
+  "OPEN": [
+   "payer s",
+   "request w",
+   "buffer"
+  ],
+  "CLOSE_BUFFER": [
+   "request w",
+   "buffer w",
+   "submitter w"
+  ],
+  "SETTLE": [
+   "request w",
+   "escrow w",
+   "seat",
+   "prover_token w",
+   "requester_token w",
+   "seat_owner_token w",
+   "mint",
+   "token_program",
+   "builder_token w"
+  ],
+  "CLOSE_REQUEST": [
+   "closer",
+   "request w",
+   "escrow w",
+   "requester_token w",
+   "mint",
+   "token_program",
+   "payer w"
+  ],
+  "EXPIRE_SEAT": [
+   "owner s",
+   "seat w"
+  ],
+  "CLOSE_SEAT": [
+   "owner s w",
+   "seat w"
+  ],
+  "POST_FACT": [
+   "submitter s",
+   "request w"
+  ],
+  "FACT_RELEASE": [
+   "payer s",
+   "request w",
+   "seat w"
+  ]
+ },
+ "create_request_retired": [
+  {
+   "tag": 42,
+   "without": [
+    "check"
+   ]
+  },
+  {
+   "tag": 30,
+   "without": [
+    "prover_pay",
+    "check"
+   ]
+  }
+ ]
+}
