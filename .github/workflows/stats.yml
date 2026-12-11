@@ -1,6 +1,7 @@
 # Reads sol-pqtlsn's devnet history into the index and publishes the stats page to GitHub Pages, so the
 # page stays current without a machine of ours running. The index is kept between runs in the Actions
-# cache; if the cache is gone, backfill reads the whole history from the ledger again.
+# cache, and is also published beside the page (open data). If the cache is gone, the published index is
+# the starting point; if that is gone too, backfill reads the whole history from the ledger again.
 name: stats
 
 on:
@@ -22,18 +23,42 @@ env:
   # sol/DEVNET.md.
   PROGRAM: 6XuB9BsdVnwpGC8d8RdfE9yJ5n3ersiJExCHZDhQd55u
   RPC: https://api.devnet.solana.com
+  SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Stop if upstream moved the devnet program
+        run: |
+          # A redeploy gets a new id; reading the old one would keep publishing a stale page without a word.
+          doc=$(curl -fsSL https://raw.githubusercontent.com/emberian/pqtlsn/main/sol/DEVNET.md || true)
+          current=$(printf '%s\n' "$doc" | grep -m1 '^| sol-pqtlsn |' | grep -o '[1-9A-HJ-NP-Za-km-z]\{32,44\}' | head -1 || true)
+          if [ -z "$current" ]; then
+            echo "::warning::could not read the program id from upstream's sol/DEVNET.md"
+          elif [ "$current" != "$PROGRAM" ]; then
+            echo "::error::upstream's devnet program is now $current; this workflow reads $PROGRAM. Update PROGRAM."
+            exit 1
+          fi
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/cache/restore@v6
+      - id: cache
+        uses: actions/cache/restore@v6
         with:
           path: index.db
           key: index-${{ env.PROGRAM }}-${{ github.run_id }}
           restore-keys: index-${{ env.PROGRAM }}-
+      - name: Without a cached index, start from the published one
+        if: steps.cache.outputs.cache-matched-key == ''
+        run: |
+          # Only an index of the same program, and only a SQLite file.
+          if [ "$(curl -fsSL "$SITE/stats.json" | jq -r .summary.program)" = "$PROGRAM" ] \
+            && curl -fsSL -o index.db "$SITE/index.db" && head -c 15 index.db | grep -q 'SQLite format 3'; then
+            echo "starting from the published index"
+          else
+            rm -f index.db
+            echo "no published index of $PROGRAM: reading the history from the start"
+          fi
       - name: Read new transactions into the index
         run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$PROGRAM" --db index.db > /dev/null
       - uses: actions/cache/save@v6
@@ -54,8 +79,9 @@ jobs:
           # Type-check only the stats page: the live page imports the wasm decoder, not built here.
           npx tsc --noEmit --ignoreConfig --strict --target es2022 --lib es2022,dom src/stats.ts
           PAGES=1 npx vite build
-          # The stats page is the front page.
+          # The stats page is the front page, and the index is published beside it.
           cp dist/stats.html dist/index.html
+          cp ../index.db dist/index.db
       - name: Refuse to publish local paths
         run: |
           if grep -r -a -l -E '/Users/|/home/' web/dist; then echo "a local path is in the build"; exit 1; fi

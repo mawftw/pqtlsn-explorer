@@ -67,6 +67,12 @@ _Last updated: 2026-12-10_
   only the stats page (no wasm), and the workflow refuses to publish a build that contains a local path.
   `scripts/build-wasm.sh` remaps source paths, which the compiler otherwise embeds in the wasm.
 
+- 2026-12-11, robustness: `backfill` keeps only `finalized` transactions; transaction reading moved to
+  `indexer/src/ledger.rs` and is tested on four real devnet transactions (`indexer/tests/fixtures/`); the
+  stats queries are tested on a small in-memory index (10 tests in all). The workflow publishes `index.db`
+  beside the page (open data) and starts from it when the Actions cache is gone, and it fails with a clear
+  error when upstream's `sol/DEVNET.md` names a devnet program other than `PROGRAM`.
+
 ## Upstream on 2026-12-10
 
 - 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at
