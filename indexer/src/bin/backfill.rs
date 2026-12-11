@@ -34,6 +34,19 @@ fn run() -> Res<()> {
     let layouts: Value = serde_json::from_str(LAYOUTS).map_err(|e| e.to_string())?;
     let mut db = db::open(&path)?;
 
+    // A CreateRequest kept before its terms were decoded: read its transaction again, once.
+    let missing = db::missing_fields(&db)?;
+    if !missing.is_empty() {
+        eprintln!("{} transactions to read again for their CreateRequest terms", missing.len());
+    }
+    for (id, sig) in &missing {
+        let tx = call(&rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
+        std::thread::sleep(PAUSE);
+        if !tx.is_null() {
+            db::set_fields(&db, *id, &ledger::read(&tx, &program, &layouts).ixs)?;
+        }
+    }
+
     // Signatures come newest first, a page of up to 1000 at a time; stop at the first page that
     // reaches transactions already kept.
     let mut sigs: Vec<Value> = Vec::new();

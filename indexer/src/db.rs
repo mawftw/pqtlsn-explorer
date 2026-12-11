@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS ix (
     request   TEXT,
     seat      TEXT,
     accounts  TEXT NOT NULL,
+    -- The instruction data's fields, where the wire crate decodes them (CreateRequest: its terms).
+    fields    TEXT,
     PRIMARY KEY (tx, pos)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_request ON ix(request);
@@ -65,6 +67,13 @@ pub fn open(path: &str) -> Res<Connection> {
     // WAL lets `stats` read while `watch` writes.
     db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
     db.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    // An index made before `ix.fields` existed: add the column; `backfill` fills it in.
+    let has_fields: bool = db
+        .query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('ix') WHERE name = 'fields'", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if !has_fields {
+        db.execute_batch("ALTER TABLE ix ADD COLUMN fields TEXT").map_err(|e| e.to_string())?;
+    }
     Ok(db)
 }
 
@@ -93,6 +102,9 @@ pub struct Ix {
     pub tag: u8,
     /// Role (from the wire crate's account list) to address.
     pub accounts: serde_json::Map<String, serde_json::Value>,
+    /// The data's fields, for an instruction the wire crate decodes; `{}` for a CreateRequest of a
+    /// retired tag, which it does not.
+    pub fields: Option<serde_json::Value>,
 }
 
 pub struct TokenChange {
@@ -115,8 +127,8 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange]) -
     for (pos, ix) in ixs.iter().enumerate() {
         let role = |r: &str| ix.accounts.get(r).and_then(|v| v.as_str()).map(String::from);
         s.execute(
-            "INSERT INTO ix (tx, pos, name, tag, request, seat, accounts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, pos, ix.name, ix.tag, role("request"), role("seat"), serde_json::Value::Object(ix.accounts.clone()).to_string()],
+            "INSERT INTO ix (tx, pos, name, tag, request, seat, accounts, fields) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, pos, ix.name, ix.tag, role("request"), role("seat"), serde_json::Value::Object(ix.accounts.clone()).to_string(), ix.fields.as_ref().map(|f| f.to_string())],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -128,6 +140,25 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange]) -
         .map_err(|e| e.to_string())?;
     }
     s.commit().map_err(|e| e.to_string())
+}
+
+/// Transactions with a CreateRequest whose fields are not filled in (read before `ix.fields`
+/// existed): their id and signature.
+pub fn missing_fields(db: &Connection) -> Res<Vec<(i64, String)>> {
+    let mut q = db
+        .prepare("SELECT DISTINCT t.id, t.signature FROM ix i JOIN tx t ON t.id = i.tx WHERE i.name = 'CREATE_REQUEST' AND i.fields IS NULL")
+        .map_err(|e| e.to_string())?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// Fill in the fields of a transaction's instructions, read again.
+pub fn set_fields(db: &Connection, tx: i64, ixs: &[Ix]) -> Res<()> {
+    for (pos, ix) in ixs.iter().enumerate() {
+        db.execute("UPDATE ix SET fields = ?3 WHERE tx = ?1 AND pos = ?2", params![tx, pos, ix.fields.as_ref().map(|f| f.to_string())])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// One account change seen by `watch`: kept unless it decodes the same as the last one kept for

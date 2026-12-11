@@ -2,6 +2,7 @@
 //! what, the program's instructions with their accounts named, and the token balance changes.
 
 use crate::db::{Ix, TokenChange};
+use pqtlsn_sol_wire::ix as wire;
 use serde_json::{json, Value};
 
 /// Instruction tags and account lists, generated from the wire crate by `scripts/gen-layouts.sh`.
@@ -105,9 +106,29 @@ fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Valu
                 let label = names.get(i).map_or_else(|| format!("account_{i}"), |n| n.to_string());
                 accounts.insert(label, json!(key));
             }
-            Some(Ix { name: name.unwrap_or_else(|| format!("tag {tag}")), tag, accounts })
+            let fields = (name.as_deref() == Some("CREATE_REQUEST")).then(|| create_request_fields(tag, &data[1..]));
+            Some(Ix { name: name.unwrap_or_else(|| format!("tag {tag}")), tag, accounts, fields })
         })
         .collect()
+}
+
+/// A CreateRequest's terms, decoded by the wire crate; `{}` for a retired tag, which it does not
+/// decode (and whose layout is not copied here by hand).
+fn create_request_fields(tag: u8, data: &[u8]) -> Value {
+    if tag != wire::CREATE_REQUEST {
+        return json!({});
+    }
+    match wire::CreateRequest::parse(data) {
+        Some(c) => json!({
+            "url": String::from_utf8_lossy(c.url),
+            "server_name": String::from_utf8_lossy(c.server_name),
+            "mode": crate::mode_name(c.mode),
+            "prover_fee": c.prover_fee,
+            "seat_fee": c.seat_fee,
+            "deadline_slot": c.deadline_slot,
+        }),
+        None => json!({}),
+    }
 }
 
 #[cfg(test)]
@@ -143,10 +164,26 @@ mod tests {
     }
 
     #[test]
+    fn a_create_request_s_terms_are_decoded() {
+        let r = fixture("create");
+        let ix = r.ixs.iter().find(|i| i.name == "CREATE_REQUEST").expect("a CreateRequest");
+        let f = ix.fields.as_ref().expect("fields");
+        assert!(f["url"].as_str().unwrap().starts_with("https://"), "{f}");
+        assert!(f["url"].as_str().unwrap().contains(f["server_name"].as_str().unwrap()), "{f}");
+        // A pool request offered for free on devnet: fees can be zero, the deadline cannot.
+        assert_eq!(f["mode"], json!("pool"));
+        assert!(f["seat_fee"].is_u64() && f["prover_fee"].is_u64());
+        assert!(f["deadline_slot"].as_u64().unwrap() > r.slot);
+        // Other instructions carry no fields.
+        assert!(r.ixs.iter().filter(|i| i.name != "CREATE_REQUEST").all(|i| i.fields.is_none()));
+    }
+
+    #[test]
     fn a_retired_create_request_tag_reads_as_create_request() {
         let r = fixture("create_retired");
         let ix = r.ixs.iter().find(|i| i.tag == 42).expect("a tag 42 instruction");
         assert_eq!(ix.name, "CREATE_REQUEST");
+        assert_eq!(ix.fields, Some(json!({})));
         assert!(ix.accounts.contains_key("request") && ix.accounts.contains_key("seat"));
         // The payer put down the request account's rent: its SOL change is more than the fee.
         assert!(r.payer_delta < -(r.fee as i64));

@@ -5,6 +5,7 @@ interface Stats {
   summary: Row;
   per_day: Row[];
   outcomes: Row[];
+  requests: Row[];
   seats: Row[];
   fees: Row[];
   costs: Row[];
@@ -24,7 +25,7 @@ function el(tag: string, attrs: Record<string, string> = {}, ...kids: (Node | st
 }
 
 /** An address, shortened, linking to the cluster's explorer so any number can be checked. */
-function addr(a: Row[string]): Node {
+function addr(a: Row[string] | undefined): Node {
   if (!a) return el("span", { class: "muted" }, "unknown");
   const s = String(a);
   return el("a", { class: "addr", href: `https://explorer.solana.com/address/${s}?cluster=${CLUSTER}`, title: s }, `${s.slice(0, 4)}…${s.slice(-4)}`);
@@ -46,6 +47,21 @@ function bars(target: HTMLElement, items: { label: string; value: number; text: 
   );
 }
 
+/** A transaction, shortened, linking to the cluster's explorer. */
+function txLink(sig: Row[string] | undefined, label: string): Node {
+  if (!sig) return el("span", { class: "muted" }, "—");
+  const s = String(sig);
+  return el("a", { class: "addr", href: `https://explorer.solana.com/tx/${s}?cluster=${CLUSTER}`, title: s }, label);
+}
+
+/** Short outcome labels for the requests table; the full one is the badge's tooltip. */
+const OUTCOME_SHORT: Record<string, string> = {
+  "proved, released by the seat": "released",
+  "settled without a proof": "no proof",
+  "sealed, never released by the seat": "seat silent",
+  "not settled yet": "open",
+};
+
 const OUTCOME_TONE: Record<string, string> = {
   "proved, released by the seat": "good",
   "settled without a proof": "warn",
@@ -64,6 +80,24 @@ function draw(s: Stats) {
   $("n-released").textContent = `${fmt((released * 100) / Math.max(1, num(sum.requests)))}%`;
 
   bars($("outcomes"), s.outcomes.map((o) => ({ label: String(o.outcome), value: num(o.requests), text: fmt(num(o.requests)), tone: OUTCOME_TONE[String(o.outcome)] })));
+
+  $("requests").replaceChildren(
+    ...s.requests.map((r) => {
+      const tone = OUTCOME_TONE[String(r.outcome)];
+      const created = r.created == null ? "?" : new Date(num(r.created) * 1000).toISOString().slice(5, 16).replace("T", " ");
+      const fee = r.seat_fee == null ? "—" : fmt(num(r.seat_fee) / 10 ** num(r.decimals ?? 6), 2);
+      return el(
+        "tr",
+        {},
+        el("td", { class: "mono" }, created),
+        el("td", {}, addr(r.request)),
+        r.url == null ? el("td", { class: "muted" }, "older layout") : el("td", { class: "url", title: String(r.url) }, String(r.url).replace(/^https:\/\//, "")),
+        el("td", {}, el("span", { class: `badge ${tone ? `o-${tone}` : "muted"}`, title: String(r.outcome) }, OUTCOME_SHORT[String(r.outcome)] ?? String(r.outcome))),
+        el("td", { class: "num value" }, fee),
+        el("td", { class: "txs" }, txLink(r.create_signature, "created"), " ", txLink(r.settle_signature, "settled")),
+      );
+    }),
+  );
 
   $("seats").replaceChildren(
     ...s.seats.map((r) => {

@@ -108,3 +108,8 @@ footer { margin: 48px 0 40px; padding-top: 16px; border-top: 1px solid var(--lin
   .bar-row { grid-template-columns: 1fr auto; row-gap: 4px; }
   .bar-row .bar-track { grid-column: 1 / -1; grid-row: 2; }
 }
+.badge.o-good { color: var(--mint); }
+.badge.o-warn { color: var(--sand); }
+.badge.o-bad { color: var(--rose); }
+td.url { font-family: var(--mono); font-size: 13px; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-dim); }
+td.txs { white-space: nowrap; }

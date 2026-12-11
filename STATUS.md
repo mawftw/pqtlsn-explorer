@@ -73,6 +73,12 @@ _Last updated: 2026-12-10_
   beside the page (open data) and starts from it when the Actions cache is gone, and it fails with a clear
   error when upstream's `sol/DEVNET.md` names a devnet program other than `PROGRAM`.
 
+- 2026-12-11: CreateRequest terms (URL, server, mode, fees, deadline) are decoded with the wire crate's
+  `ix::CreateRequest::parse` and kept in `ix.fields`; retired CreateRequest tags (30, 42) are not decoded
+  (their layout is not copied by hand) and keep `{}`. An older index gets the column on open, and `backfill`
+  reads those transactions again once. The stats page lists the newest 200 requests with what was asked,
+  the outcome, the seat fee, and links to the transactions that created and settled each.
+
 ## Upstream on 2026-12-10
 
 - 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at
@@ -84,9 +90,10 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Link each number on the stats page to the transactions behind it.
-2. If the index grows large: store each address once and point at it (the `ix.accounts` JSON is now
-   most of the file).
+1. Next on the stats page: per-seat history over time (releases and silences by day).
+2. Size, for later (not a problem yet): `VACUUM` the index before publishing it (the published copy is
+   about 1.6x the vacuumed size), and if it grows large, store each address once and point at it (the
+   `ix.accounts` JSON is most of the file).
 3. Drop our demo workaround once the local demo is re-verified at the new upstream.
 
 ## Open questions

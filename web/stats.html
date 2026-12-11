@@ -40,6 +40,20 @@
       </p>
       <div id="outcomes" class="bars"></div>
 
+      <h2>Requests</h2>
+      <p class="note">
+        The newest 200, each with the transactions that created and settled it, so any outcome above can be checked on
+        the ledger. What was asked is decoded from the creating transaction by upstream's wire crate; requests made
+        with an older instruction layout show none. The address asked is shown as text, not as a link: anyone can
+        make a request for any address.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Created (UTC)</th><th>Request</th><th>Asked</th><th>Outcome</th><th class="num">Seat fee</th><th>Transactions</th></tr></thead>
+          <tbody id="requests"></tbody>
+        </table>
+      </div>
+
       <h2>Seats</h2>
       <p class="note">
         Of the settled requests a response was sealed for under each seat, how many the seat released. Upstream's

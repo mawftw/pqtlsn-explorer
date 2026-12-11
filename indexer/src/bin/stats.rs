@@ -10,21 +10,33 @@ use pqtlsn_explorer_indexer::{db, rpc::Res};
 use rusqlite::{types::ValueRef, Connection};
 use serde_json::{json, Map, Value};
 
-/// Per request, from its successful instructions: when it was created, which seat it named, and
-/// whether it was sealed (a response committed), released (the seat signed) and settled.
+/// Per request, from its successful instructions: when it was created and in which transaction,
+/// its terms, which seat it named, whether it was sealed (a response committed), released (the seat
+/// signed) and settled, and so how it ended.
 const REQUESTS: &str = "
 WITH steps AS (
-    SELECT i.request, i.name, i.seat, t.block_time
+    SELECT i.request, i.name, i.seat, i.fields, i.accounts, i.tx, t.block_time
     FROM ix i JOIN tx t ON t.id = i.tx
     WHERE t.ok AND i.request IS NOT NULL
+),
+r AS (
+    SELECT request,
+           MAX(CASE WHEN name = 'CREATE_REQUEST' THEN block_time END) AS created,
+           MAX(CASE WHEN name = 'CREATE_REQUEST' THEN tx END) AS create_tx,
+           MAX(CASE WHEN name = 'SETTLE' THEN tx END) AS settle_tx,
+           MAX(CASE WHEN name = 'CREATE_REQUEST' THEN fields END) AS fields,
+           MAX(CASE WHEN name = 'CREATE_REQUEST' THEN json_extract(accounts, '$.mint') END) AS mint,
+           MAX(seat) AS seat,
+           MAX(name IN ('SEAL', 'POST_FACT')) AS sealed,
+           MAX(name IN ('RELEASE', 'FACT_RELEASE')) AS released,
+           MAX(name = 'SETTLE') AS settled
+    FROM steps GROUP BY request
 )
-SELECT request,
-       MAX(CASE WHEN name = 'CREATE_REQUEST' THEN block_time END) AS created,
-       MAX(seat) AS seat,
-       MAX(name IN ('SEAL', 'POST_FACT')) AS sealed,
-       MAX(name IN ('RELEASE', 'FACT_RELEASE')) AS released,
-       MAX(name = 'SETTLE') AS settled
-FROM steps GROUP BY request
+SELECT *, CASE WHEN NOT settled THEN 'not settled yet'
+               WHEN released THEN 'proved, released by the seat'
+               WHEN sealed THEN 'sealed, never released by the seat'
+               ELSE 'settled without a proof' END AS outcome
+FROM r
 ";
 
 const SUMMARY: &str = "
@@ -40,12 +52,18 @@ SELECT date(created, 'unixepoch') AS day, COUNT(*) AS requests
 FROM req WHERE created IS NOT NULL GROUP BY 1 ORDER BY 1
 ";
 
-const OUTCOMES: &str = "
-SELECT CASE WHEN NOT settled THEN 'not settled yet'
-            WHEN released THEN 'proved, released by the seat'
-            WHEN sealed THEN 'sealed, never released by the seat'
-            ELSE 'settled without a proof' END AS outcome, COUNT(*) AS requests
-FROM req GROUP BY 1 ORDER BY 2 DESC
+const OUTCOMES: &str = "SELECT outcome, COUNT(*) AS requests FROM req GROUP BY 1 ORDER BY 2 DESC";
+
+/// The newest requests, each with what is needed to check it: its terms (where the wire crate
+/// decodes them), and the transactions that created and settled it.
+const REQUEST_LIST: &str = "
+SELECT r.request, r.created, r.outcome, r.seat,
+       json_extract(r.fields, '$.url') AS url, json_extract(r.fields, '$.mode') AS mode,
+       json_extract(r.fields, '$.prover_fee') AS prover_fee, json_extract(r.fields, '$.seat_fee') AS seat_fee,
+       (SELECT decimals FROM token_change c WHERE c.mint = r.mint LIMIT 1) AS decimals,
+       (SELECT signature FROM tx WHERE id = r.create_tx) AS create_signature,
+       (SELECT signature FROM tx WHERE id = r.settle_tx) AS settle_signature
+FROM req r ORDER BY r.created IS NULL, r.created DESC LIMIT 200
 ";
 
 /// Of the settled requests a response was sealed for, how many the seat released.
@@ -132,6 +150,7 @@ fn run() -> Res<()> {
         match *name {
             "per_day" => println!("Requests created per day"),
             "outcomes" => println!("How requests ended"),
+            "requests" => println!("Newest requests (up to 200)"),
             "seats" => println!("Seats: of the settled requests a response was sealed for, how many the seat released"),
             "fees" => println!("Fees paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
@@ -145,6 +164,11 @@ fn run() -> Res<()> {
             match *name {
                 "per_day" => println!("  {}  {:>4}", text(&g("day")), int(&g("requests"))),
                 "outcomes" => println!("  {:>4}  {}", int(&g("requests")), text(&g("outcome"))),
+                "requests" => {
+                    let when = g("created").as_i64().map_or_else(|| "?".to_string(), |t| t.to_string());
+                    let url = g("url").as_str().unwrap_or("(older layout, terms not decoded)").to_string();
+                    println!("  {}  {when}  {:<34}  {url}", text(&g("request")), text(&g("outcome")));
+                }
                 "seats" => {
                     let (sealed, released) = (num(&g("sealed")), num(&g("released")));
                     let owner = g("owner").as_str().unwrap_or("?").to_string();
@@ -177,7 +201,7 @@ fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)
     db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}")).map_err(|e| e.to_string())?;
     let summary = rows(db, SUMMARY)?.into_iter().next().unwrap_or_default();
     let mut sections = Vec::new();
-    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("seats", SEATS), ("fees", FEES), ("costs", COSTS), ("steps", STEPS)] {
+    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("fees", FEES), ("costs", COSTS), ("steps", STEPS)] {
         sections.push((name, rows(db, sql)?));
     }
     Ok((summary, sections))
@@ -217,7 +241,8 @@ mod tests {
     fn tx(db: &mut Connection, n: u32, ok: bool, payer: &str, name: &str, accounts: &[(&str, &str)], tokens: &[(&str, i64)]) {
         let sig = format!("sig{n}");
         let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400 + i64::from(n)), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -5000 };
-        let ix = Ix { name: name.into(), tag: 0, accounts: accounts.iter().map(|(k, v)| (k.to_string(), json!(v))).collect() };
+        let fields = (name == "CREATE_REQUEST").then(|| json!({ "url": format!("https://example.org/{n}"), "seat_fee": 1 }));
+        let ix = Ix { name: name.into(), tag: 0, accounts: accounts.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields };
         let tokens: Vec<TokenChange> = tokens.iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
         add_tx(db, &t, &[ix], &tokens).unwrap();
     }
@@ -272,6 +297,17 @@ mod tests {
         assert_eq!(fee("seat owner"), Some(json!(1_000_000)));
         assert_eq!(fee("requester refund"), Some(json!(1_000_000)));
         assert_eq!(fee("builder"), None);
+
+        // Each request is listed with its outcome, its terms and the transactions behind it.
+        let list = section(&s, "requests");
+        assert_eq!(list.len(), 4);
+        let a = list.iter().find(|r| r["request"] == json!("A")).unwrap();
+        assert_eq!(a["outcome"], json!("proved, released by the seat"));
+        assert!(a["url"].as_str().unwrap().starts_with("https://example.org/"));
+        assert_eq!(a["create_signature"], json!("sig2"));
+        assert!(a["settle_signature"].as_str().is_some());
+        let d = list.iter().find(|r| r["request"] == json!("D")).unwrap();
+        assert_eq!(d["settle_signature"], Value::Null);
 
         // The prover paid for COMMIT and SEAL of A and B: two transactions per request.
         let prover = section(&s, "costs").iter().find(|r| r["role"] == json!("prover")).unwrap().clone();
