@@ -110,18 +110,7 @@ fn main() {
 fn run() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = args.iter().position(|a| a == "--db").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "index.db".into());
-    let db = db::open(&path)?;
-    db.execute_batch(&format!("CREATE TEMP VIEW req AS {REQUESTS}")).map_err(|e| e.to_string())?;
-
-    let summary = rows(&db, SUMMARY)?.into_iter().next().unwrap_or_default();
-    let sections = [
-        ("per_day", rows(&db, PER_DAY)?),
-        ("outcomes", rows(&db, OUTCOMES)?),
-        ("seats", rows(&db, SEATS)?),
-        ("fees", rows(&db, FEES)?),
-        ("costs", rows(&db, COSTS)?),
-        ("steps", rows(&db, STEPS)?),
-    ];
+    let (summary, sections) = compute(&db::open(&path)?)?;
 
     if args.iter().any(|a| a == "--json") {
         let mut out = Map::new();
@@ -181,8 +170,21 @@ fn run() -> Res<()> {
     Ok(())
 }
 
+type Rows = Vec<Map<String, Value>>;
+
+/// The summary and every section, each a list of rows.
+fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)>)> {
+    db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}")).map_err(|e| e.to_string())?;
+    let summary = rows(db, SUMMARY)?.into_iter().next().unwrap_or_default();
+    let mut sections = Vec::new();
+    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("seats", SEATS), ("fees", FEES), ("costs", COSTS), ("steps", STEPS)] {
+        sections.push((name, rows(db, sql)?));
+    }
+    Ok((summary, sections))
+}
+
 /// A query's rows as JSON objects keyed by column name.
-fn rows(db: &Connection, sql: &str) -> Res<Vec<Map<String, Value>>> {
+fn rows(db: &Connection, sql: &str) -> Res<Rows> {
     let mut q = db.prepare(sql).map_err(|e| e.to_string())?;
     let names: Vec<String> = q.column_names().into_iter().map(String::from).collect();
     let mut out = Vec::new();
@@ -202,4 +204,89 @@ fn rows(db: &Connection, sql: &str) -> Res<Vec<Map<String, Value>>> {
         out.push(m);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pqtlsn_explorer_indexer::db::{add_tx, Ix, TokenChange, Tx};
+
+    const MINT: &str = "mint";
+
+    /// One transaction holding one program instruction with the given named accounts.
+    fn tx(db: &mut Connection, n: u32, ok: bool, payer: &str, name: &str, accounts: &[(&str, &str)], tokens: &[(&str, i64)]) {
+        let sig = format!("sig{n}");
+        let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400 + i64::from(n)), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -5000 };
+        let ix = Ix { name: name.into(), tag: 0, accounts: accounts.iter().map(|(k, v)| (k.to_string(), json!(v))).collect() };
+        let tokens: Vec<TokenChange> = tokens.iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
+        add_tx(db, &t, &[ix], &tokens).unwrap();
+    }
+
+    fn section<'a>(s: &'a [(&str, Rows)], name: &str) -> &'a Rows {
+        &s.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    /// Four requests under one seat: released, sealed and never released (a failed release does not
+    /// count), settled without a proof, and still open.
+    #[test]
+    fn outcomes_seat_rates_and_fees_follow_the_instructions() {
+        let mut db = db::open(":memory:").unwrap();
+        let mut n = 0;
+        let mut step = |db: &mut Connection, ok: bool, payer: &str, name: &str, acc: &[(&str, &str)], tok: &[(&str, i64)]| {
+            n += 1;
+            tx(db, n, ok, payer, name, acc, tok);
+        };
+        step(&mut db, true, "op", "CREATE_SEAT", &[("owner", "op"), ("seat", "S")], &[]);
+        for r in ["A", "B", "C", "D"] {
+            step(&mut db, true, "rq", "CREATE_REQUEST", &[("payer", "rq"), ("request", r), ("seat", "S")], &[]);
+        }
+        for r in ["A", "B"] {
+            step(&mut db, true, "pv", "COMMIT", &[("submitter", "pv"), ("request", r), ("seat", "S")], &[]);
+            step(&mut db, true, "pv", "SEAL", &[("submitter", "pv"), ("request", r)], &[]);
+        }
+        step(&mut db, true, "x", "RELEASE", &[("payer", "x"), ("request", "A"), ("seat", "S")], &[]);
+        step(&mut db, false, "x", "RELEASE", &[("payer", "x"), ("request", "B"), ("seat", "S")], &[]);
+        let settle = |r: &'static str| -> Vec<(&'static str, &'static str)> {
+            vec![("request", r), ("escrow", "E"), ("seat", "S"), ("prover_token", "PT"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT")]
+        };
+        step(&mut db, true, "x", "SETTLE", &settle("A"), &[("E", -3_000_000), ("PT", 2_000_000), ("OT", 1_000_000)]);
+        step(&mut db, true, "x", "SETTLE", &settle("B"), &[("E", -1_000_000), ("RT", 1_000_000)]);
+        step(&mut db, true, "x", "SETTLE", &settle("C"), &[]);
+
+        let (summary, s) = compute(&db).unwrap();
+        assert_eq!(summary["requests"], json!(4));
+        assert_eq!(summary["seats"], json!(1));
+
+        let outcome = |o: &str| section(&s, "outcomes").iter().find(|r| r["outcome"] == json!(o)).map(|r| r["requests"].clone());
+        assert_eq!(outcome("proved, released by the seat"), Some(json!(1)));
+        assert_eq!(outcome("sealed, never released by the seat"), Some(json!(1)));
+        assert_eq!(outcome("settled without a proof"), Some(json!(1)));
+        assert_eq!(outcome("not settled yet"), Some(json!(1)));
+
+        let seats = section(&s, "seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!((&seats[0]["seat"], &seats[0]["owner"], &seats[0]["sealed"], &seats[0]["released"]), (&json!("S"), &json!("op"), &json!(2), &json!(1)));
+
+        let fee = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
+        assert_eq!(fee("prover"), Some(json!(2_000_000)));
+        assert_eq!(fee("seat owner"), Some(json!(1_000_000)));
+        assert_eq!(fee("requester refund"), Some(json!(1_000_000)));
+        assert_eq!(fee("builder"), None);
+
+        // The prover paid for COMMIT and SEAL of A and B: two transactions per request.
+        let prover = section(&s, "costs").iter().find(|r| r["role"] == json!("prover")).unwrap().clone();
+        assert_eq!((&prover["requests"], &prover["transactions"]), (&json!(2), &json!(2.0)));
+    }
+
+    /// A token account that fills two roles in one settlement cannot be split, and is left out.
+    #[test]
+    fn a_token_account_with_two_roles_in_one_settlement_is_left_out_of_fees() {
+        let mut db = db::open(":memory:").unwrap();
+        tx(&mut db, 1, true, "rq", "CREATE_REQUEST", &[("payer", "rq"), ("request", "A"), ("seat", "S")], &[]);
+        let acc = [("request", "A"), ("escrow", "E"), ("prover_token", "SAME"), ("requester_token", "SAME"), ("seat_owner_token", "OT")];
+        tx(&mut db, 2, true, "x", "SETTLE", &acc, &[("E", -3), ("SAME", 2), ("OT", 1)]);
+        let (_, s) = compute(&db).unwrap();
+        let roles: Vec<&Value> = section(&s, "fees").iter().map(|r| &r["role"]).collect();
+        assert_eq!(roles, vec![&json!("seat owner")]);
+    }
 }
