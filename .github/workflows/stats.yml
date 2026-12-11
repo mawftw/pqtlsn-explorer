@@ -6,7 +6,9 @@ name: stats
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    # Hourly, off the top of the hour. GitHub never fired the first expression ("17 * * * *") in eight
+    # hours; a changed expression makes it register the schedule again.
+    - cron: "41 * * * *"
   workflow_dispatch:
 
 permissions:
