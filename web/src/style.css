@@ -113,3 +113,9 @@ footer { margin: 48px 0 40px; padding-top: 16px; border-top: 1px solid var(--lin
 .badge.o-bad { color: var(--rose); }
 td.url { font-family: var(--mono); font-size: 13px; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-dim); }
 td.txs { white-space: nowrap; }
+/* A seat's last 30 days: one square a day. */
+.strip { display: inline-flex; gap: 2px; vertical-align: middle; }
+.day { display: inline-block; width: 7px; height: 14px; border-radius: 2px; background: var(--card-2); }
+.day.good { background: var(--mint); }
+.day.bad { background: var(--rose); }
+.legend .day { width: 9px; height: 9px; margin: 0 2px 0 6px; vertical-align: baseline; }

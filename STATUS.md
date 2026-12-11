@@ -79,6 +79,9 @@ _Last updated: 2026-12-10_
   reads those transactions again once. The stats page lists the newest 200 requests with what was asked,
   the outcome, the seat fee, and links to the transactions that created and settled each.
 
+- 2026-12-11: each seat row on the stats page has a 30-day strip, one square a day by the day a request
+  settled: every sealed request released, at least one left silent, or none (`stats` section `seat_days`).
+
 ## Upstream on 2026-12-10
 
 - 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at
@@ -90,7 +93,8 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Next on the stats page: per-seat history over time (releases and silences by day).
+1. Next: ideas in the open list below; the stats page covers outcomes, seats (with a 30-day strip), requests,
+   costs, compute units, fees and volume.
 2. Size, for later (not a problem yet): `VACUUM` the index before publishing it (the published copy is
    about 1.6x the vacuumed size), and if it grows large, store each address once and point at it (the
    `ix.accounts` JSON is most of the file).

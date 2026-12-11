@@ -7,6 +7,7 @@ interface Stats {
   outcomes: Row[];
   requests: Row[];
   seats: Row[];
+  seat_days: Row[];
   fees: Row[];
   costs: Row[];
   steps: Row[];
@@ -99,6 +100,22 @@ function draw(s: Stats) {
     }),
   );
 
+  // The 30 days the strips cover, ending on the day of the newest transaction.
+  const last = num(sum.last_time) * 1000;
+  const days = Array.from({ length: 30 }, (_, i) => new Date(last - (29 - i) * 86_400_000).toISOString().slice(0, 10));
+  const byDay = new Map(s.seat_days.map((d) => [`${d.seat} ${d.day}`, d]));
+  const strip = (seat: Row[string]) =>
+    el(
+      "span",
+      { class: "strip" },
+      ...days.map((day) => {
+        const d = byDay.get(`${seat} ${day}`);
+        const [rel, silent] = [num(d?.released), num(d?.silent)];
+        const tone = silent > 0 ? "bad" : rel > 0 ? "good" : "";
+        return el("span", { class: `day ${tone}`, title: `${day}: ${rel} released, ${silent} left silent` });
+      }),
+    );
+
   $("seats").replaceChildren(
     ...s.seats.map((r) => {
       const [sealed, rel] = [num(r.sealed), num(r.released)];
@@ -114,6 +131,7 @@ function draw(s: Stats) {
           { class: "wide" },
           el("span", { class: "rate" }, el("span", { class: "bar-track" }, el("span", { class: `bar ${rate >= 95 ? "good" : rate >= 50 ? "warn" : "bad"}`, style: `width:${rate}%` })), el("span", { class: "bar-value" }, `${fmt(rate)}%`)),
         ),
+        el("td", {}, strip(r.seat)),
       );
     }),
   );

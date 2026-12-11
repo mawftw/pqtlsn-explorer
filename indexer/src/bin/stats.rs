@@ -24,6 +24,7 @@ r AS (
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN block_time END) AS created,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN tx END) AS create_tx,
            MAX(CASE WHEN name = 'SETTLE' THEN tx END) AS settle_tx,
+           MAX(CASE WHEN name = 'SETTLE' THEN block_time END) AS settled_time,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN fields END) AS fields,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN json_extract(accounts, '$.mint') END) AS mint,
            MAX(seat) AS seat,
@@ -72,6 +73,16 @@ SELECT req.seat AS seat, json_extract(c.accounts, '$.owner') AS owner, COUNT(*) 
 FROM req LEFT JOIN ix c ON c.name = 'CREATE_SEAT' AND c.seat = req.seat
 WHERE settled AND sealed AND req.seat IS NOT NULL
 GROUP BY req.seat ORDER BY 3 DESC, 1
+";
+
+/// Each seat's last 30 days (counted back from the newest transaction), by the day a request
+/// settled: how many sealed requests the seat released, and how many it left silent.
+const SEAT_DAYS: &str = "
+SELECT seat, date(settled_time, 'unixepoch') AS day, SUM(released) AS released, SUM(NOT released) AS silent
+FROM req
+WHERE settled AND sealed AND seat IS NOT NULL
+  AND settled_time > (SELECT MAX(block_time) FROM tx) - 30 * 86400
+GROUP BY 1, 2 ORDER BY 1, 2
 ";
 
 /// A settlement's token accounts by role; an account that fills two roles in one settlement (a
@@ -152,6 +163,7 @@ fn run() -> Res<()> {
             "outcomes" => println!("How requests ended"),
             "requests" => println!("Newest requests (up to 200)"),
             "seats" => println!("Seats: of the settled requests a response was sealed for, how many the seat released"),
+            "seat_days" => println!("Seats by day (last 30 days): released / left silent"),
             "fees" => println!("Fees paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
             _ => println!("Compute units per step"),
@@ -174,6 +186,7 @@ fn run() -> Res<()> {
                     let owner = g("owner").as_str().unwrap_or("?").to_string();
                     println!("  {}  owner {owner}  {released}/{sealed} released ({:.0}%)", text(&g("seat")), released * 100.0 / sealed.max(1.0));
                 }
+                "seat_days" => println!("  {}  {}  {} / {}", text(&g("seat")), text(&g("day")), int(&g("released")), int(&g("silent"))),
                 "fees" => {
                     let units = num(&g("amount")) / 10f64.powf(num(&g("decimals")));
                     println!("  {:<17} {units:>14.2}  in {:>3} settlements  (mint {})", text(&g("role")), int(&g("settlements")), text(&g("mint")));
@@ -201,7 +214,7 @@ fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)
     db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}")).map_err(|e| e.to_string())?;
     let summary = rows(db, SUMMARY)?.into_iter().next().unwrap_or_default();
     let mut sections = Vec::new();
-    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("fees", FEES), ("costs", COSTS), ("steps", STEPS)] {
+    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("seat_days", SEAT_DAYS), ("fees", FEES), ("costs", COSTS), ("steps", STEPS)] {
         sections.push((name, rows(db, sql)?));
     }
     Ok((summary, sections))
@@ -291,6 +304,11 @@ mod tests {
         let seats = section(&s, "seats");
         assert_eq!(seats.len(), 1);
         assert_eq!((&seats[0]["seat"], &seats[0]["owner"], &seats[0]["sealed"], &seats[0]["released"]), (&json!("S"), &json!("op"), &json!(2), &json!(1)));
+
+        // By day: the seat released A and left B silent, both settled on the same day.
+        let days = section(&s, "seat_days");
+        assert_eq!(days.len(), 1);
+        assert_eq!((&days[0]["seat"], &days[0]["day"], &days[0]["released"], &days[0]["silent"]), (&json!("S"), &json!("1970-01-02"), &json!(1), &json!(1)));
 
         let fee = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
         assert_eq!(fee("prover"), Some(json!(2_000_000)));
