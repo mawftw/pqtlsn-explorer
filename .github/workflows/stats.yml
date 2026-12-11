@@ -61,7 +61,9 @@ jobs:
           fi
       - name: Read new transactions into the index
         run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$PROGRAM" --db index.db > /dev/null
+      # Also when the backfill failed midway: what it read is kept, and the next run goes on from there.
       - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && hashFiles('index.db') != '' }}
         with:
           path: index.db
           key: index-${{ env.PROGRAM }}-${{ github.run_id }}
@@ -84,7 +86,11 @@ jobs:
           cp ../index.db dist/index.db
       - name: Refuse to publish local paths
         run: |
-          if grep -r -a -l -E '/Users/|/home/' web/dist; then echo "a local path is in the build"; exit 1; fi
+          # Only the files we build: stats.json and index.db hold chain data, which anyone can write
+          # (a request for a URL with /home/ in it must not stop publishing).
+          if grep -r -a -l -E '/Users/|/home/' web/dist --exclude=stats.json --exclude=index.db; then
+            echo "a local path is in the build"; exit 1
+          fi
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist

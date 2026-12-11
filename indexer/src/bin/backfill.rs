@@ -47,6 +47,31 @@ fn run() -> Res<()> {
         }
     }
 
+    // An index made before the program's silent events were kept: read its settlements again, once.
+    let settles = db::settles_to_reread(&db)?;
+    if !settles.is_empty() {
+        eprintln!("{} settlements to read again for the program's silent events", settles.len());
+    }
+    for (id, sig) in &settles {
+        let tx = call(&rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
+        std::thread::sleep(PAUSE);
+        if tx.is_null() {
+            return Err(format!("{sig}: not returned by the endpoint; run again to finish reading the silent events"));
+        }
+        db::set_silent(&db, *id, &ledger::read(&tx, &program, &layouts).silent)?;
+    }
+    db::silent_read(&db)?;
+
+    // Signatures missed on an earlier run: try them again first.
+    let missed = db::pending(&db)?;
+    if !missed.is_empty() {
+        eprintln!("{} transactions missed before: reading them again", missed.len());
+    }
+    let mut n_missed = 0;
+    for sig in &missed {
+        n_missed += usize::from(!read_into(&mut db, &rpc, &program, &layouts, sig)?);
+    }
+
     // Signatures come newest first, a page of up to 1000 at a time; stop at the first page that
     // reaches transactions already kept.
     let mut sigs: Vec<Value> = Vec::new();
@@ -78,36 +103,47 @@ fn run() -> Res<()> {
     sigs.reverse();
     eprintln!("{} transactions to read", sigs.len());
 
-    let (mut n_tx, mut n_ix) = (0, 0);
+    let mut n_tx = 0;
     for s in &sigs {
         let sig = s["signature"].as_str().ok_or("signature without signature")?;
-        let tx = call(&rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
-        std::thread::sleep(PAUSE);
-        if tx.is_null() {
-            eprintln!("{sig}: not available from this endpoint");
-            continue;
+        if read_into(&mut db, &rpc, &program, &layouts, sig)? {
+            n_tx += 1;
+        } else {
+            n_missed += 1;
         }
-        let r = ledger::read(&tx, &program, &layouts);
-        let t = Tx {
-            signature: sig,
-            program: &program,
-            slot: r.slot,
-            block_time: r.block_time,
-            ok: r.ok,
-            payer: &r.payer,
-            fee: r.fee,
-            compute_units: r.compute_units,
-            payer_delta: r.payer_delta,
-        };
-        db::add_tx(&mut db, &t, &r.ixs, &r.tokens)?;
-        for ix in &r.ixs {
-            let subject = ix.accounts.get("request").or_else(|| ix.accounts.get("seat")).and_then(Value::as_str).unwrap_or("");
-            let failed = if r.ok { "" } else { "  (failed)" };
-            println!("slot {:>10}  {:<16} {subject}{failed}", t.slot, ix.name);
-        }
-        n_tx += 1;
-        n_ix += r.ixs.len();
     }
-    eprintln!("read {n_tx} transactions, kept {n_ix} program instructions in {path}");
+    let n_pending = db::pending(&db)?.len();
+    eprintln!("{n_tx} transactions read; {n_missed} not returned by the endpoint, {n_pending} left to read again");
     Ok(())
+}
+
+/// Read one transaction into the index. A finalized signature the endpoint does not return (yet)
+/// is kept in `pending` and read again on the next run: `false`.
+fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &Value, sig: &str) -> Res<bool> {
+    let tx = call(rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
+    std::thread::sleep(PAUSE);
+    if tx.is_null() {
+        eprintln!("{sig}: not returned by the endpoint; read again next run");
+        db::add_pending(db, sig)?;
+        return Ok(false);
+    }
+    let r = ledger::read(&tx, program, layouts);
+    let t = Tx {
+        signature: sig,
+        program,
+        slot: r.slot,
+        block_time: r.block_time,
+        ok: r.ok,
+        payer: &r.payer,
+        fee: r.fee,
+        compute_units: r.compute_units,
+        payer_delta: r.payer_delta,
+    };
+    db::add_tx(db, &t, &r.ixs, &r.tokens, &r.silent)?;
+    for ix in &r.ixs {
+        let subject = ix.accounts.get("request").or_else(|| ix.accounts.get("seat")).and_then(Value::as_str).unwrap_or("");
+        let failed = if r.ok { "" } else { "  (failed)" };
+        println!("slot {:>10}  {:<16} {subject}{failed}", t.slot, ix.name);
+    }
+    Ok(true)
 }

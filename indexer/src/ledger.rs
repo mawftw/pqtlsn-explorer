@@ -1,7 +1,8 @@
 //! Reading one transaction from the ledger (an RPC `getTransaction` result, JSON encoding): who paid
 //! what, the program's instructions with their accounts named, and the token balance changes.
 
-use crate::db::{Ix, TokenChange};
+use crate::db::{Ix, Silent, TokenChange};
+use base64::Engine;
 use pqtlsn_sol_wire::ix as wire;
 use serde_json::{json, Value};
 
@@ -20,6 +21,8 @@ pub struct Read {
     pub payer_delta: i64,
     pub ixs: Vec<Ix>,
     pub tokens: Vec<TokenChange>,
+    /// The program's own record of a seat that never released (its `pqtlsn/silent` event).
+    pub silent: Vec<Silent>,
 }
 
 pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
@@ -36,7 +39,36 @@ pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
         payer_delta: meta["postBalances"][0].as_i64().zip(meta["preBalances"][0].as_i64()).map_or(0, |(post, pre)| post - pre),
         ixs: program_instructions(tx, &keys, program, layouts),
         tokens: token_changes(tx, &keys),
+        silent: silent_events(tx, program, layouts),
     }
+}
+
+/// The program's `[silent tag, request (32), seat (32)]` events: `Program data:` lines logged while
+/// the program itself, not one it called or that called it, is running.
+fn silent_events(tx: &Value, program: &str, layouts: &Value) -> Vec<Silent> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let tag = layouts["silent_event"].as_str().unwrap_or_default().as_bytes();
+    let mut running: Vec<&str> = Vec::new();
+    let mut out = Vec::new();
+    for line in tx["meta"]["logMessages"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let words: Vec<&str> = line.split(' ').collect();
+        match words.as_slice() {
+            ["Program", id, "invoke", _] => running.push(id),
+            ["Program", id, "success"] | ["Program", id, "failed:", ..] if running.last() == Some(id) => {
+                running.pop();
+            }
+            ["Program", "data:", parts @ ..] if running.last() == Some(&program) => {
+                let parts: Vec<Vec<u8>> = parts.iter().filter_map(|p| b64.decode(p).ok()).collect();
+                if let [t, request, seat] = parts.as_slice() {
+                    if let (false, true, Ok(request), Ok(seat)) = (tag.is_empty(), t == tag, <&[u8; 32]>::try_from(&request[..]), <&[u8; 32]>::try_from(&seat[..])) {
+                        out.push(Silent { request: crate::json::b58(request), seat: crate::json::b58(seat) });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The transaction's account keys in index order: the message's, then those loaded from lookup tables.
@@ -161,6 +193,17 @@ mod tests {
         let escrow = ix.accounts["escrow"].as_str().unwrap();
         assert!(r.tokens.iter().any(|c| c.account == escrow && c.delta < 0));
         assert!(r.fee > 0 && r.compute_units.unwrap() > 0);
+        // Released: no silent seat.
+        assert!(r.silent.is_empty());
+    }
+
+    #[test]
+    fn a_settlement_of_a_silent_seat_carries_the_program_s_event() {
+        let r = fixture("settle_silent");
+        let ix = r.ixs.iter().find(|i| i.name == "SETTLE").expect("a settlement");
+        assert_eq!(r.silent.len(), 1);
+        assert_eq!(json!(r.silent[0].request), ix.accounts["request"]);
+        assert_eq!(json!(r.silent[0].seat), ix.accounts["seat"]);
     }
 
     #[test]

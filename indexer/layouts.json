@@ -130,5 +130,6 @@
     "check"
    ]
   }
- ]
+ ],
+ "silent_event": "pqtlsn/silent"
 }

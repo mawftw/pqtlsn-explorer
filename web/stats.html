@@ -36,7 +36,7 @@
       <h2>How requests ended</h2>
       <p class="note">
         A request is sealed when the prover commits the server's response, and released when the seat signs its
-        half of the session. A sealed request the seat never released is the seat staying silent.
+        half of the session. "Seat silent" is the program's own record (<code>pqtlsn/silent</code>) of a seat that never released.
       </p>
       <div id="outcomes" class="bars"></div>
 
@@ -56,8 +56,10 @@
 
       <h2>Seats</h2>
       <p class="note">
-        Of the settled requests a response was sealed for under each seat, how many the seat released. Upstream's
-        explorer shows each seat's events live; this is the same record added up over the whole history.
+        Of the settled requests each seat answered for, how many it released; the rest the program itself
+        logged as silent (its <code>pqtlsn/silent</code> event). A request that ended unreleased through no
+        fault of the seat's (a fact never posted, a retired layout) is not counted. Upstream's explorer shows
+        each seat's events live; this is the same record added up over the whole history.
       </p>
       <div class="table-wrap">
         <table>

@@ -60,6 +60,18 @@ CREATE TABLE IF NOT EXISTS raw (
     lamports INTEGER NOT NULL,
     data     BLOB NOT NULL
 );
+-- The program's own `pqtlsn/silent` events: the seat a request was committed to never released.
+CREATE TABLE IF NOT EXISTS silent (
+    tx      INTEGER NOT NULL,
+    request TEXT NOT NULL,
+    seat    TEXT NOT NULL,
+    PRIMARY KEY (tx, request)
+) WITHOUT ROWID;
+-- A finalized signature whose transaction the endpoint did not return: read again on each run
+-- until it is kept, so a missed SETTLE cannot leave a request open for good.
+CREATE TABLE IF NOT EXISTS pending (
+    signature TEXT PRIMARY KEY
+);
 ";
 
 pub fn open(path: &str) -> Res<Connection> {
@@ -85,6 +97,18 @@ pub fn has_tx(db: &Connection, signature: &str) -> Res<bool> {
         .map_err(|e| e.to_string())
 }
 
+/// Remember a signature to read again (see the `pending` table).
+pub fn add_pending(db: &Connection, signature: &str) -> Res<()> {
+    db.execute("INSERT OR IGNORE INTO pending (signature) VALUES (?1)", [signature]).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The signatures to read again, in the order they were missed.
+pub fn pending(db: &Connection) -> Res<Vec<String>> {
+    let mut q = db.prepare("SELECT signature FROM pending ORDER BY rowid").map_err(|e| e.to_string())?;
+    let rows = q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 pub struct Tx<'a> {
     pub signature: &'a str,
     pub program: &'a str,
@@ -107,6 +131,12 @@ pub struct Ix {
     pub fields: Option<serde_json::Value>,
 }
 
+/// A seat the program logged as silent: committed for the request, never released.
+pub struct Silent {
+    pub request: String,
+    pub seat: String,
+}
+
 pub struct TokenChange {
     pub account: String,
     pub mint: String,
@@ -115,7 +145,7 @@ pub struct TokenChange {
 }
 
 /// One transaction with its program instructions and token balance changes, all or nothing.
-pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange]) -> Res<()> {
+pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], silent: &[Silent]) -> Res<()> {
     let s = db.transaction().map_err(|e| e.to_string())?;
     s.execute(
         "INSERT INTO tx (signature, program, slot, block_time, ok, payer, fee, compute_units, payer_delta)
@@ -124,6 +154,7 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange]) -
     )
     .map_err(|e| e.to_string())?;
     let id = s.last_insert_rowid();
+    s.execute("DELETE FROM pending WHERE signature = ?1", [t.signature]).map_err(|e| e.to_string())?;
     for (pos, ix) in ixs.iter().enumerate() {
         let role = |r: &str| ix.accounts.get(r).and_then(|v| v.as_str()).map(String::from);
         s.execute(
@@ -139,7 +170,40 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange]) -
         )
         .map_err(|e| e.to_string())?;
     }
+    add_silent(&s, id, silent)?;
     s.commit().map_err(|e| e.to_string())
+}
+
+fn add_silent(db: &Connection, tx: i64, silent: &[Silent]) -> Res<()> {
+    for e in silent {
+        db.execute("INSERT OR IGNORE INTO silent (tx, request, seat) VALUES (?1, ?2, ?3)", params![tx, e.request, e.seat])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// An index made before `silent` existed: its settlements, to read again once for their events
+/// (`user_version` 0). Empty once `silent_read` has run.
+pub fn settles_to_reread(db: &Connection) -> Res<Vec<(i64, String)>> {
+    let v: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if v >= 1 {
+        return Ok(Vec::new());
+    }
+    let mut q = db
+        .prepare("SELECT DISTINCT tx.id, tx.signature FROM tx JOIN ix ON ix.tx = tx.id WHERE tx.ok AND ix.name = 'SETTLE' ORDER BY tx.id")
+        .map_err(|e| e.to_string())?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// The events of a transaction read again.
+pub fn set_silent(db: &Connection, tx: i64, silent: &[Silent]) -> Res<()> {
+    add_silent(db, tx, silent)
+}
+
+/// Every settlement has been read for its events: new ones are read with them.
+pub fn silent_read(db: &Connection) -> Res<()> {
+    db.execute_batch("PRAGMA user_version = 1").map_err(|e| e.to_string())
 }
 
 /// Transactions with a CreateRequest whose fields are not filled in (read before `ix.fields`
@@ -188,4 +252,23 @@ pub fn add_change(db: &Connection, program: &str, address: &str, slot: u64, lamp
     )
     .map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A signature the endpoint did not return stays pending until its transaction is kept.
+    #[test]
+    fn pending_until_kept() {
+        let mut db = open(":memory:").unwrap();
+        add_pending(&db, "S1").unwrap();
+        add_pending(&db, "S2").unwrap();
+        add_pending(&db, "S1").unwrap();
+        assert_eq!(pending(&db).unwrap(), ["S1", "S2"]);
+        let t = Tx { signature: "S1", program: "P", slot: 1, block_time: Some(1), ok: true, payer: "A", fee: 5000, compute_units: Some(1), payer_delta: -5000 };
+        add_tx(&mut db, &t, &[], &[], &[]).unwrap();
+        assert_eq!(pending(&db).unwrap(), ["S2"]);
+        assert!(has_tx(&db, "S1").unwrap());
+    }
 }

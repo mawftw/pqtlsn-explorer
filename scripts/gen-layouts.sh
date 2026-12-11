@@ -1,5 +1,5 @@
 #!/bin/bash
-# Regenerate indexer/layouts.json (instruction tags and account lists) from upstream's wire crate, at
+# Regenerate indexer/layouts.json (instruction tags, account lists, the silent event's tag) from upstream, at
 # the commit indexer/Cargo.toml pins. Nothing in it is written by hand.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,7 +9,11 @@ if [ "$HEAD" != "$REV" ]; then
   echo "reference/pqtlsn is at $HEAD, indexer pins $REV: check out the pinned commit first" >&2
   exit 1
 fi
+# The tag of the event the program logs for a seat that never released: defined in the program
+# crate, not the wire crate, so read from its source at the same commit.
+SILENT=$(grep -o 'pub const SILENT_EVENT: &\[u8\] = b"[^"]*"' reference/pqtlsn/sol/program/src/process.rs | grep -o 'b"[^"]*"' | tr -d 'b"')
+if [ -z "$SILENT" ]; then echo "SILENT_EVENT not found in sol/program/src/process.rs" >&2; exit 1; fi
 (cd reference/pqtlsn && cargo run -q -p pqtlsn-sol-wire --example layouts -- --json) \
-  | python3 -I -c 'import json,sys; d=json.load(sys.stdin); json.dump({"rev": sys.argv[1], "tags": d["tags"], "accounts": d["accounts"], "create_request_retired": d["create_request_retired"]}, sys.stdout, indent=1); print()' "$REV" \
+  | python3 -I -c 'import json,sys; d=json.load(sys.stdin); json.dump({"rev": sys.argv[1], "tags": d["tags"], "accounts": d["accounts"], "create_request_retired": d["create_request_retired"], "silent_event": sys.argv[2]}, sys.stdout, indent=1); print()' "$REV" "$SILENT" \
   > indexer/layouts.json
 echo "indexer/layouts.json from $REV"

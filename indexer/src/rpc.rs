@@ -32,11 +32,13 @@ pub fn program_accounts(rpc: &str, program: &str, magic: Option<&[u8; 8]>) -> Re
     Ok((slot, accounts))
 }
 
-/// One JSON-RPC call, its `result`. A public endpoint answers HTTP 429 when asked too fast: wait
-/// (its `Retry-After`, else a pause that doubles) and ask again, up to eight times.
+/// One JSON-RPC call, its `result`. A public endpoint answers HTTP 429 when asked too fast, and now
+/// and then a 5xx or a dropped connection: wait (a 429's `Retry-After`, else a pause that doubles)
+/// and ask again, up to eight times.
 pub fn call(rpc: &str, method: &str, params: Value) -> Res<Value> {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     let mut wait = std::time::Duration::from_millis(500);
+    let mut last = String::new();
     for _ in 0..8 {
         match ureq::post(rpc).send_json(body.clone()) {
             Ok(r) => {
@@ -46,15 +48,21 @@ pub fn call(rpc: &str, method: &str, params: Value) -> Res<Value> {
                 }
                 return Ok(v["result"].clone());
             }
-            Err(ureq::Error::Status(429, r)) => {
+            Err(ureq::Error::Status(code, r)) if code == 429 || code >= 500 => {
                 let after = r.header("retry-after").and_then(|s| s.parse::<u64>().ok()).map(std::time::Duration::from_secs);
+                last = format!("HTTP {code}");
                 std::thread::sleep(after.unwrap_or(wait));
+                wait = (wait * 2).min(std::time::Duration::from_secs(30));
+            }
+            Err(ureq::Error::Transport(t)) => {
+                last = t.to_string();
+                std::thread::sleep(wait);
                 wait = (wait * 2).min(std::time::Duration::from_secs(30));
             }
             Err(e) => return Err(format!("{method}: {e}")),
         }
     }
-    Err(format!("{method}: still refused (HTTP 429) after eight tries"))
+    Err(format!("{method}: still failing after eight tries ({last})"))
 }
 
 /// An account from an RPC `{ pubkey, account: { lamports, data: [b64, "base64"] } }` pair.
@@ -95,4 +103,32 @@ pub fn summary(a: &Account, d: &Value) -> String {
         _ => format!("other account ({} B)", a.data.len()),
     };
     format!("{}  {what}", a.address)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A 503, then a dropped connection, then the answer: `call` waits and asks again.
+    #[test]
+    fn retries_5xx_and_dropped_connections() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            for i in 0..3 {
+                let (mut c, _) = server.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = c.read(&mut buf);
+                let body = r#"{"jsonrpc":"2.0","id":1,"result":42}"#;
+                match i {
+                    0 => write!(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),
+                    1 => {} // closed without an answer
+                    _ => write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap(),
+                }
+            }
+        });
+        assert_eq!(call(&url, "getSlot", json!([])).unwrap(), json!(42));
+        t.join().unwrap();
+    }
 }

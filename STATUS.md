@@ -82,6 +82,21 @@ _Last updated: 2026-12-10_
 - 2026-12-11: each seat row on the stats page has a 30-day strip, one square a day by the day a request
   settled: every sealed request released, at least one left silent, or none (`stats` section `seat_days`).
 
+- 2026-12-11, review fixes (an independent review of the whole repo; findings checked against upstream's
+  program and devnet data before fixing):
+  - The publish guard scans only the files we build, not `stats.json` or `index.db`: anyone can create a
+    request for a URL with `/home/` in it, which would have stopped publishing for good.
+  - The CI saves the index even when `backfill` fails midway; `rpc::call` also retries HTTP 5xx and dropped
+    connections.
+  - A finalized signature the endpoint does not return goes to a `pending` table and is read again on the
+    next run, instead of being skipped for good (a missed SETTLE would have left a request open forever).
+  - A failing CREATE_SEAT (anyone can send one naming any seat) no longer doubles a seat's counts or changes
+    its owner; costs count failed transactions only for requests that exist.
+  - "Seat silent" now comes from the program's own `pqtlsn/silent` event (table `silent`; its tag is read
+    from upstream's program source by `scripts/gen-layouts.sh`), not from "sealed and never released": a
+    fact never posted or a retired layout is not the seat's fault. An older index reads its settlements
+    again once (`PRAGMA user_version` 1). Devnet numbers did not change (2 silent, both with the event).
+
 ## Upstream on 2026-12-10
 
 - 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at
@@ -99,6 +114,14 @@ _Last updated: 2026-12-10_
    about 1.6x the vacuumed size), and if it grows large, store each address once and point at it (the
    `ix.accounts` JSON is most of the file).
 3. Drop our demo workaround once the local demo is re-verified at the new upstream.
+4. Left from the review, smaller:
+   - A SETTLE after a lapsed claim only reopens the request (upstream `settle`, `claim_lapsed`): it is
+     counted as settled. None on devnet yet. Telling it apart needs the request's state or its token moves.
+   - The fees table's "prover" column includes the prover's bond coming back: label it "paid out at
+     settlement" or take the bond out.
+   - The page's "proved" share divides by all requests, open ones included; divide by settled ones.
+   - Self-host the fonts (Google Fonts sees every visitor); give the build job `contents: read` only and
+     `pages`/`id-token` to the deploy job; pin actions to commit SHAs.
 
 ## Open questions
 
