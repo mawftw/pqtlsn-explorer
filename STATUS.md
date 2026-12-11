@@ -128,6 +128,8 @@ _Last updated: 2026-12-10_
   was started by hand: the hourly `schedule` (added in c1038e0, 07:46 UTC) has not fired once in eight
   hours. The page is still current only because devnet had no sol-pqtlsn transaction after 08:18 UTC.
   Changed the expression to `41 * * * *` (16:10 UTC) so GitHub registers the schedule again.
+  **First thing next session:** `gh run list --event schedule`. If still no run, disable and re-enable the
+  workflow (`gh workflow disable stats`, then `enable`).
 - **Devnet.** Unchanged: sol-pqtlsn is still the build of `c93de48`, last deployed at slot 531819344
   (06:53 UTC); 92 requests, 37 seats, 746 transactions.
 - **Upstream `main`**, 7 commits after 5add477, up to a77ef76 (12:32 UTC), none deployed:
