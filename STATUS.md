@@ -130,6 +130,9 @@ _Last updated: 2026-12-10_
    - **Provers.** Per prover (the `COMMIT` submitter; 8 on devnet): requests served, fees earned, SOL
      spent. Upstream lists "aggregation over several provers" as missing.
    - Later: the programs built on sol-pqtlsn on devnet (escrow, feeds, sentry, lockfile).
+   - Later, on a host that stays up: run an independent seat, or a published notary. dregg's horizon map
+     queues "an independently deployed, published notary", and pqtlsn's BUILDING lists "a public notary
+     to point at" as missing. Needs the VPS, and the maintainer's go-ahead.
 2. Size, for later (not a problem yet): `VACUUM` the index before publishing it (the published copy is
    about 1.6x the vacuumed size), and if it grows large, store each address once and point at it (the
    `ix.accounts` JSON is most of the file).

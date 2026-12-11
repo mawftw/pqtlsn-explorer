@@ -12,6 +12,33 @@ The upstream author endorsed an explorer and an API-value escrow on 2026-12-09. 
 both itself: a read-only explorer (`explorer/`, published at emberian.github.io/pqtlsn/sol/explorer/) and a
 two-sided escrow (`sol/escrow`). We do not rebuild either.
 
+## The wider dregg project
+
+Read 2026-12-11 from dregg.net (its pages "the idea", "network", "horizon map", "$DREGG") and the READMEs of
+the related repositories under github.com/emberian. Re-read them before relying on this.
+
+- **dregg (Dragon's Egg)** is a formally verified, distributed object-capability system: a Lean 4 kernel
+  that is the exact function the node runs; every state change ("turn") is gated by a capability and leaves
+  a receipt a light client checks without re-running history. Its thesis: "a computer you do not have to
+  trust". Layers: robigalia (the project), dregg (the kernel), deos (the desktop).
+- **House rules we follow too:** the relation written in Lean is authoritative, fast implementations do not
+  redefine the claim; every public claim names its proof, test, running artifact or exact unfinished
+  boundary; limits are named beside claims; it is research, not audited, not for anything of value.
+- **The horizon map** lists seventeen research lines. pqtlsn is the "Outside facts" line ("turning the
+  world into something checkable": show a third party what a server said over TLS). Its queued item there,
+  and a "missing" item in pqtlsn's `docs/BUILDING.md`, is an independently deployed, published notary.
+- **Around it on Solana (devnet):** sol-pqtlsn (HTTPS facts decrypted on-chain, with its consumer,
+  registry sentry, lockfile attestation, escrow and feeds); dreggference (confidential AI inference with
+  operator bonds in DREGG); Dragon's Clutch (fully collateralized prediction markets, priced from Pyth
+  today); sol-misc (passwap); qsag (post-quantum threshold signatures, with a Solana program).
+  dregg-winter-workshop gathers the post-quantum custody, zero-knowledge and confidential-inference repos.
+- **$DREGG**, in dregg.net's own three statements: it does nothing in-protocol today; during the devnet it
+  will be accepted as payment for services; it is not an investment. We only ever touch the devnet test
+  mint, and we never describe DREGG as having value.
+- **Where we fit:** a durable, checkable record of what sol-pqtlsn did on-chain (every number links to the
+  ledger), and, later, an independent operator (a seat or a published notary on a host that stays up),
+  which is what upstream's trust model and horizon map ask for.
+
 ## What upstream is for, and how we serve it
 
 Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11). Re-read them when they change.
