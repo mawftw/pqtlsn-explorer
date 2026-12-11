@@ -147,6 +147,30 @@ _Last updated: 2026-12-10_
    - Self-host the fonts (Google Fonts sees every visitor); give the build job `contents: read` only and
      `pages`/`id-token` to the deploy job; pin actions to commit SHAs.
 
+## Where upstream's explorer is behind us (noted; we wait, we do not send it)
+
+Checked 2026-12-11 against upstream `origin/main` 5add477 (`explorer/explorer.js`, `docs/EXPLORER.md`,
+`docs/BUILDING.md`). Rule: when our work is ahead of upstream's explorer, note it here and wait; no message,
+issue or PR upstream unless the maintainer says so.
+
+- A seat's silences: its seat page counts a request as silent once it is sealed and not released
+  (`explorer.js`, seat history), so a request still inside its release window shows as a silence. The
+  program logs `pqtlsn/silent` only at settlement after the window; we count that event.
+- A seat's history: its seat page reads the seat's latest 20 transactions per page (the RPC budget); we
+  keep the whole history, per seat and per day.
+- `docs/BUILDING.md` still lists as missing an index before `CloseRequest` and a measured picture of what a
+  prover spends per request against what it is offered, over several provers: the stats page and the
+  open `index.db` do both. It also lists "nothing maps a seat's Jorts key to its operator": we map each
+  seat account to its owner (from `CreateSeat`), not the Jorts key.
+
+Where upstream is ahead, we follow rather than wait: it opens released responses from the ledger and
+checks them (`docs/EXPLORER.md`, "What it checks"), and it has a contradictions page. We do not rebuild those.
+
+Upstream moved on since our pin (9152265): devnet is the build of `c93de48`, upgraded in place at the same
+program id (our CI check still passes); `main` has since dropped facts and retired layouts and names a new
+request magic (`PQSLREQD`). Bump the pin and `layouts.json` when devnet is redeployed from it; the
+workflow stops on its own if the program id changes.
+
 ## Open questions
 
 - Will upstream add request state-change events? This decides between event indexing and snapshot diffing.
