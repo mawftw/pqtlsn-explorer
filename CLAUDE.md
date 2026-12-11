@@ -12,6 +12,24 @@ The upstream author endorsed an explorer and an API-value escrow on 2026-12-09. 
 both itself: a read-only explorer (`explorer/`, published at emberian.github.io/pqtlsn/sol/explorer/) and a
 two-sided escrow (`sol/escrow`). We do not rebuild either.
 
+## What upstream is for, and how we serve it
+
+Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11). Re-read them when they change.
+
+- **Aim.** A Solana program asks an HTTPS API a question; a prover answers it in a post-quantum TLS session
+  with one seat; the program decrypts the response and extracts the value itself. Research code, not
+  audited, not on mainnet; claims are stated narrowly and measured, and where docs and code disagree the
+  code is right.
+- **Trust is per seat.** "One seat is one trust root"; "a pool answer is as good as its seat". A reader
+  that needs more combines sessions on seats it believes have **different operators**. So what a
+  consumer needs to know is how each seat behaved, and which seats one operator runs.
+- **What upstream lists as missing for builders** (`docs/BUILDING.md`, "The four ideas"): request state
+  events; an index before `CloseRequest`; a map from a seat's key to its operator; a measured picture of
+  what a prover spends per request against what it is offered, over several provers.
+- **Our part:** the durable record behind those questions, done the way upstream works: decode only
+  through the wire crate, generated not hand-copied, every number checkable on the ledger, narrow claims
+  with dates. We do not rebuild what upstream has (response checking, the contradictions page, the escrow).
+
 ## Hard rules
 
 - **Language.** Everything committed, pushed or posted publicly is in English: code, comments, docs, commit

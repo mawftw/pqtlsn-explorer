@@ -123,8 +123,13 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. Next: ideas in the open list below; the stats page covers outcomes, seats (with a 30-day strip), requests,
-   costs, compute units, fees and volume.
+1. Next, from upstream's aims (CLAUDE.md, "What upstream is for"):
+   - **Operators.** Group seats by their owner: on devnet 37 seats have 27 owners, one owner runs 5.
+     Upstream's trust model says combining seats helps only across different operators, and its docs
+     list a seat-to-operator map as missing. Show, per owner, its seats and their combined record.
+   - **Provers.** Per prover (the `COMMIT` submitter; 8 on devnet): requests served, fees earned, SOL
+     spent. Upstream lists "aggregation over several provers" as missing.
+   - Later: the programs built on sol-pqtlsn on devnet (escrow, feeds, sentry, lockfile).
 2. Size, for later (not a problem yet): `VACUUM` the index before publishing it (the published copy is
    about 1.6x the vacuumed size), and if it grows large, store each address once and point at it (the
    `ix.accounts` JSON is most of the file).
