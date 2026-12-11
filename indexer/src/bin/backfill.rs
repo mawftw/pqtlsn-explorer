@@ -39,7 +39,9 @@ fn run() -> Res<()> {
     let mut sigs: Vec<Value> = Vec::new();
     let mut before: Option<String> = None;
     loop {
-        let mut cfg = json!({ "limit": 1000, "commitment": "confirmed" });
+        // `finalized`, not `confirmed`: the index keeps a transaction for good, so only one that can no
+        // longer be rolled back. The newest few seconds are read by the next run.
+        let mut cfg = json!({ "limit": 1000, "commitment": "finalized" });
         if let Some(b) = &before {
             cfg["before"] = json!(b);
         }
@@ -66,7 +68,7 @@ fn run() -> Res<()> {
     let (mut n_tx, mut n_ix) = (0, 0);
     for s in &sigs {
         let sig = s["signature"].as_str().ok_or("signature without signature")?;
-        let tx = call(&rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 1 }]))?;
+        let tx = call(&rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
         std::thread::sleep(PAUSE);
         if tx.is_null() {
             eprintln!("{sig}: not available from this endpoint");
