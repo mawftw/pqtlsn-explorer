@@ -22,6 +22,8 @@ export default defineConfig({
   plugins: [localProgram],
   // Relative asset paths, so the build works under any GitHub Pages subpath.
   base: "./",
-  build: { rollupOptions: { input: { main: "index.html", stats: "stats.html" } } },
+  // PAGES=1 (the GitHub Pages build) builds only the stats page: the live page needs the wasm decoder
+  // and a local validator.
+  build: { rollupOptions: { input: process.env.PAGES ? { stats: "stats.html" } : { main: "index.html", stats: "stats.html" } } },
   server: { fs: { allow: [".."] } },
 });
