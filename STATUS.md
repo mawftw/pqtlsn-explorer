@@ -59,6 +59,11 @@ _Last updated: 2026-12-10_
   6.7 transactions and -0.000958 SOL net. `OPEN` (about 462k compute units) and `RELEASE` (about 219k) are
   the heavy steps. The repository is public, under MIT or Apache-2.0 like upstream.
 
+- 2026-12-11: stats page `web/stats.html` (dregg palette, light and dark, checked at phone width) draws
+  `stats --json`: outcomes, seat release rates, cost per party, compute units per step, fees, volume. Every
+  address links to the Solana explorer. The workflow `.github/workflows/stats.yml` (manual trigger only for
+  now) rebuilds it on GitHub Actions, keeping the index in the Actions cache.
+
 ## Upstream on 2026-12-10
 
 - 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at
@@ -70,8 +75,8 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-1. A small read API over the index, then a stats page in `web/` (volume, outcomes, seat reliability,
-   fees), in the dregg palette.
+1. Publish the stats page: enable GitHub Pages (source: GitHub Actions), add an hourly `schedule` to
+   `.github/workflows/stats.yml`, run it once by hand. Then each number links to the transactions behind it.
 2. If the index grows large: store each address once and point at it (the `ix.accounts` JSON is now
    most of the file).
 3. Drop our demo workaround once the local demo is re-verified at the new upstream.

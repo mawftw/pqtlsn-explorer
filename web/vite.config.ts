@@ -20,5 +20,8 @@ const localProgram: Plugin = {
 
 export default defineConfig({
   plugins: [localProgram],
+  // Relative asset paths, so the build works under any GitHub Pages subpath.
+  base: "./",
+  build: { rollupOptions: { input: { main: "index.html", stats: "stats.html" } } },
   server: { fs: { allow: [".."] } },
 });

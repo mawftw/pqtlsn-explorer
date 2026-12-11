@@ -84,3 +84,27 @@ tr.flash td { animation: flash 1.2s ease-out; }
 .trail { color: var(--ink-faint); font-size: 12px; margin-top: 4px; }
 .empty { color: var(--ink-faint); font-size: 14px; }
 code { font-family: var(--mono); font-size: 0.9em; color: var(--ink-dim); }
+
+/* Stats page: horizontal bar lists. One hue for a single series; outcome tones always sit beside their label. */
+.bars { display: grid; gap: 6px; max-width: 900px; }
+.bar-row { display: grid; grid-template-columns: minmax(140px, 260px) 1fr minmax(70px, auto); align-items: center; gap: 12px; font-size: 14px; padding: 2px 0; }
+.bar-row:hover .bar { filter: brightness(1.15); }
+.bar-label { color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-track { display: block; height: 10px; background: var(--card); border-radius: 4px; overflow: hidden; }
+.bar { display: block; height: 100%; min-width: 2px; background: var(--violet); border-radius: 0 4px 4px 0; }
+.bar.good { background: var(--mint); }
+.bar.warn { background: var(--sand); }
+.bar.bad { background: var(--rose); }
+.bar-value { font-family: var(--mono); font-size: 13px; color: var(--ink); text-align: right; white-space: nowrap; }
+.rate { display: grid; grid-template-columns: 1fr 48px; align-items: center; gap: 10px; min-width: 160px; }
+th.num, td.num { text-align: right; white-space: nowrap; }
+th.wide, td.wide { width: 35%; }
+a { color: var(--violet); }
+footer { margin: 48px 0 40px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink-faint); font-size: 14px; max-width: 80ch; }
+@media (max-width: 600px) {
+  header { flex-wrap: wrap; align-items: flex-start; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .stat b { font-size: 26px; }
+  .bar-row { grid-template-columns: 1fr auto; row-gap: 4px; }
+  .bar-row .bar-track { grid-column: 1 / -1; grid-row: 2; }
+}

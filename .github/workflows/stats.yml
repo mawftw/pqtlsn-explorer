@@ -1,0 +1,67 @@
+# Reads sol-pqtlsn's devnet history into the index and publishes the stats page to GitHub Pages, so the
+# page stays current without a machine of ours running. The index is kept between runs in the Actions
+# cache; if the cache is gone, backfill reads the whole history from the ledger again.
+name: stats
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: stats
+  cancel-in-progress: false
+
+env:
+  # The devnet program id changes whenever upstream redeploys: read the current one from upstream's
+  # sol/DEVNET.md.
+  PROGRAM: 6XuB9BsdVnwpGC8d8RdfE9yJ5n3ersiJExCHZDhQd55u
+  RPC: https://api.devnet.solana.com
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache/restore@v6
+        with:
+          path: index.db
+          key: index-${{ env.PROGRAM }}-${{ github.run_id }}
+          restore-keys: index-${{ env.PROGRAM }}-
+      - name: Read new transactions into the index
+        run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$PROGRAM" --db index.db > /dev/null
+      - uses: actions/cache/save@v6
+        with:
+          path: index.db
+          key: index-${{ env.PROGRAM }}-${{ github.run_id }}
+      - name: Write stats.json
+        run: |
+          mkdir -p web/public
+          cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json > web/public/stats.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Build the page
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          # The live page needs a local validator; on Pages the stats page is the front page.
+          cp dist/stats.html dist/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pqtlsn stats</title>
+    <meta name="description" content="History and stats of the sol-pqtlsn program on Solana devnet: request outcomes, seat reliability, fees, and what a request costs. An independent community indexer." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Gloock&family=League+Spartan:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="frame">
+      <div>
+        <h1>pqtlsn stats</h1>
+        <p class="sub">What the history of the sol-pqtlsn program says, kept by an independent indexer</p>
+      </div>
+      <div class="conn"><span id="updated">loading</span></div>
+    </header>
+
+    <main class="frame">
+      <p class="meta">
+        <span>cluster <b>devnet</b></span>
+        <span>program <b id="program" class="mono">…</b></span>
+        <span>last slot <b id="slot" class="mono">…</b></span>
+      </p>
+
+      <section class="stats">
+        <div class="stat"><span>Requests</span><b id="n-requests">…</b></div>
+        <div class="stat"><span>Proved and released</span><b id="n-released">…</b></div>
+        <div class="stat"><span>Seats created</span><b id="n-seats">…</b></div>
+        <div class="stat"><span>Transactions read</span><b id="n-tx">…</b></div>
+      </section>
+
+      <h2>How requests ended</h2>
+      <p class="note">
+        A request is sealed when the prover commits the server's response, and released when the seat signs its
+        half of the session. A sealed request the seat never released is the seat staying silent.
+      </p>
+      <div id="outcomes" class="bars"></div>
+
+      <h2>Seats</h2>
+      <p class="note">
+        Of the settled requests a response was sealed for under each seat, how many the seat released. Upstream's
+        explorer shows each seat's events live; this is the same record added up over the whole history.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Seat</th><th>Owner</th><th>Released</th><th class="wide">Rate</th></tr></thead>
+          <tbody id="seats"></tbody>
+        </table>
+      </div>
+
+      <h2>What a request costs</h2>
+      <p class="note">
+        Every transaction a request took, failed ones too, by who paid for it, averaged over the requests that party
+        took part in. Net SOL is the payer's whole balance change: fees plus rent put down and not yet returned.
+        Upstream's <code>BUILDING.md</code> lists this measurement as missing.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Who paid</th><th class="num">Requests</th><th class="num">Transactions</th><th class="num">Fees (SOL)</th><th class="num">Net SOL</th><th class="num">Compute units</th></tr></thead>
+          <tbody id="costs"></tbody>
+        </table>
+      </div>
+
+      <h2>Compute units per step</h2>
+      <p class="note">Average compute units of each instruction, over its successful transactions.</p>
+      <div id="steps" class="bars"></div>
+
+      <h2>Fees paid at settlement</h2>
+      <p class="note">
+        Measured from token balance changes, not from the amounts a request offered. A token account that fills two
+        roles in one settlement (a requester proving its own request) cannot be split, and is left out. Devnet
+        DREGG is a test token.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Paid to</th><th class="num">Amount</th><th class="num">Settlements</th><th>Token</th></tr></thead>
+          <tbody id="fees"></tbody>
+        </table>
+      </div>
+
+      <h2>Requests created per day</h2>
+      <div id="per-day" class="bars"></div>
+
+      <footer>
+        <p>
+          Every number comes from public devnet transactions and links to the accounts behind it. An independent
+          community project, not part of pqtlsn: for the live view and cryptographic checks use upstream's
+          <a href="https://emberian.github.io/pqtlsn/sol/explorer/">explorer</a>. Code, and the query behind each
+          table: <a href="https://github.com/mawftw/pqtlsn-explorer">github.com/mawftw/pqtlsn-explorer</a>.
+        </p>
+      </footer>
+    </main>
+
+    <script type="module" src="/src/stats.ts"></script>
+  </body>
+</html>

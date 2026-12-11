@@ -40,5 +40,9 @@ cargo run --release -p pqtlsn-explorer-indexer --bin watch -- --rpc https://api.
 cargo run --release -p pqtlsn-explorer-indexer --bin stats -- --db .local/devnet.db
 ```
 
+`stats --json > web/public/stats.json` writes the same numbers for the stats page (`web/stats.html`, served by
+`npm run dev` at http://localhost:5173/stats.html). `.github/workflows/stats.yml` runs `backfill` and `stats` on
+GitHub Actions and publishes that page to GitHub Pages, so it needs no machine of ours to stay current.
+
 Against the local demo, leave out `--rpc` and `--ws` and use `--program "$(cat .local/program.id)"`. `watch --out
 FILE` also writes each change as a JSON line with its raw bytes, the input of `scripts/check-wasm.mjs`.
