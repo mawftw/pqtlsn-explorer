@@ -199,15 +199,14 @@ function render() {
     if (r.closed || d.kind === "seat_closed") tr.classList.add("closed");
     if (fresh(r)) tr.classList.add("flash");
     cell(tr, short(r.address), "addr", r.address);
+    cell(tr, short(d.owner), "addr", String(d.owner));
     if (d.kind === "seat_closed") {
       cell(tr, "closed", "muted");
       cell(tr, "—");
       cell(tr, "—");
-      cell(tr, "—");
       continue;
     }
-    cell(tr, short(d.owner), "addr", String(d.owner));
-    cell(tr, String(d.open_requests), "mono");
+    cell(tr, d.retired ? "retired layout" : "active", d.retired ? "muted" : "");
     cell(tr, String(d.epoch), "mono");
     cell(tr, String(d.expiry), "mono muted");
   }

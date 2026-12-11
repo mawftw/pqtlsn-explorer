@@ -3,12 +3,14 @@
 Tools built on top of [emberian/pqtlsn](https://github.com/emberian/pqtlsn)'s Solana program (sol-pqtlsn),
 the post-quantum TLS notary from the Dragon's Egg (dregg) project.
 
-1. **Explorer** (current focus): shows sol-pqtlsn requests, seats, fees and outcomes, like a small
-   Solscan for this one program.
-2. **API-value escrow** (next): releases funds when an HTTPS API returns a value, built from `sol/consumer`.
+1. **Indexer and history/stats service** (current focus): keeps every account change of sol-pqtlsn for good
+   and answers what a page that reads the chain live cannot: history of closed requests, seat reliability,
+   fee totals, request volume. It complements upstream's own explorer, it does not compete with it.
+2. **Our live page** (`web/`): a small view over the same decoder; secondary.
 
-The upstream author has endorsed both ideas: the explorer "helps most", and the escrow is "the use case it's
-actually best at".
+The upstream author endorsed an explorer and an API-value escrow on 2026-12-09. On 2026-12-10 upstream built
+both itself: a read-only explorer (`explorer/`, published at emberian.github.io/pqtlsn/sol/explorer/) and a
+two-sided escrow (`sol/escrow`). We do not rebuild either.
 
 ## Hard rules
 
@@ -32,15 +34,18 @@ actually best at".
 
 ## Upstream facts (verify before relying on them)
 
-- Nothing is deployed to a public cluster yet. Everything runs on a local `solana-test-validator`.
+- Deployed on **devnet** since 2026-12-10 (`sol/DEVNET.md`). Devnet program ids are not stable: they are
+  redeployed or closed whenever the code moves. Read the current id from `sol/DEVNET.md`. Not on mainnet.
+- Account layouts move fast. The wire crate reads the current request layout and the retired ones
+  (`request::layout`); use it instead of checking one magic.
 - Request state changes are not logged as events. Only seat events (`pqtlsn/seat`, `pqtlsn/silent`) are.
 - Closed request accounts vanish, and `CloseRequest` becomes permissionless after a grace period. The indexer
   must therefore snapshot every account change and must not rely on reading history later.
 - Fees and bonds are paid in the DREGG token (Token-2022). SOL pays transaction fees and rent.
-- The upstream builder's guide's suggested first step for an explorer is a read-only page over a local
-  validator running `pqtlsn-sol demo` in a loop, decoding with `pqtlsn-sol-wire` compiled to wasm.
-- We have proposed upstream that request state transitions be logged as `sol_log_data` events, and are
-  awaiting an answer.
+- Upstream's explorer reads history from transactions on demand within a small RPC budget and keeps nothing.
+  Its docs list as missing: request state-change events, an index before `CloseRequest`, a map from a seat's
+  key to its operator, and a measured cost model for provers.
+- We have proposed upstream that request state transitions be logged as `sol_log_data` events. No answer yet.
 
 ## Planned stack
 

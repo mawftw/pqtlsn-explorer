@@ -12,6 +12,7 @@ pub fn describe_data(data: &[u8]) -> Value {
     if let Some(r) = decode_request(data) {
         return json!({
             "kind": "request",
+            "layout": r.layout,
             "state": state_name(r.state),
             "mode": mode_name(r.mode),
             "settled": r.settled,
@@ -30,10 +31,10 @@ pub fn describe_data(data: &[u8]) -> Value {
         });
     }
     match decode_seat(data) {
-        Some(Seat::Open { owner, epoch, open_requests, expiry }) => json!({
-            "kind": "seat", "owner": b58(&owner), "epoch": epoch, "open_requests": open_requests, "expiry": expiry,
+        Some(Seat::Open { owner, epoch, expiry, retired }) => json!({
+            "kind": "seat", "owner": b58(&owner), "epoch": epoch, "expiry": expiry, "retired": retired,
         }),
-        Some(Seat::Closed) => json!({ "kind": "seat_closed" }),
+        Some(Seat::Closed { owner }) => json!({ "kind": "seat_closed", "owner": b58(&owner) }),
         None => json!({ "kind": "other", "len": data.len() }),
     }
 }

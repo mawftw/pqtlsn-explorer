@@ -32,18 +32,30 @@ _Last updated: 2026-12-10_
   lists requests (state badge, the trail of states seen, value, server, fees) and seats. Colours and type are
   dregg.net's: night when the system is dark, paper when light. `scripts/local-demo.sh --loop` feeds it.
 
-## Found upstream
+- 2026-12-10 evening: moved to upstream `9152265` (request `PQSLREQC` plus retired layouts via
+  `request::layout`; seat `PQSLSEA2`, retired `PQSLSEA1`, closed seats keep their owner; new state `FAULTED`).
+  `snapshot` and `watch` speak HTTPS/WSS and run against devnet: 24 accounts read (1 request, 10 seats,
+  11 `PQSLKEY1` key records, 1 buffer), wasm parity 24 of 24. The local demo script is not re-verified at
+  this upstream commit.
 
-- `pqtlsn-sol demo` (at `81ccd9e`) calls `close_request` without `close_buffer` first, so its last step fails
-  with `IN_USE` (custom error 22). Our script finishes the flow by hand. Reported as emberian/pqtlsn#1 with a tested one-line fix.
+## Upstream on 2026-12-10
+
+- 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at
+  emberian.github.io/pqtlsn/sol/explorer/) and a two-sided escrow (`sol/escrow`, `docs/ESCROW.md`), and is
+  deployed on devnet (`sol/DEVNET.md`). Our original two projects now exist upstream; see `CLAUDE.md` for the
+  new focus.
+- emberian/pqtlsn#1 (the demo's missing `close_buffer`) is fixed upstream by `close_settled` (251d806); the
+  issue has no reply and is still open.
 
 ## Next
 
-1. Explorer: a page per request and per seat; show the indexer's history (needs a small read API).
-2. Later: store the event log in Postgres instead of a JSON-lines file; backfill from transactions.
-3. Watch emberian/pqtlsn#1; drop the workaround in `scripts/local-demo.sh` once the demo is fixed.
+1. Run `watch` against devnet on a machine that stays up, and store events in Postgres instead of a
+   JSON-lines file; backfill closed requests from transactions.
+2. A small read API, then stats pages: seat releases and silences over time, fee totals, request volume.
+3. Ask upstream whether this complements their explorer (draft note pending the maintainer's send).
+4. Close or comment on emberian/pqtlsn#1 (maintainer's call); drop our demo workaround once re-verified.
 
 ## Open questions
 
 - Will upstream add request state-change events? This decides between event indexing and snapshot diffing.
-- Hosting: VPS choice is deferred until upstream deploys to a public cluster.
+- Hosting: devnet now exists, so a small VPS for the watcher becomes useful; not chosen yet.

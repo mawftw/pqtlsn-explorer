@@ -13,12 +13,12 @@ rpc = ["json", "dep:base64", "dep:tungstenite", "dep:ureq"]
 
 [dependencies]
 # Every account layout comes from upstream's wire crate, pinned to the commit we test against.
-pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "81ccd9e38f35e6e8e7f38d9ca6645bf43638a145" }
+pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "91522650c594aa58c2f7d885721fc8b1475c3492" }
 base64 = { version = "0.22", optional = true }
 bs58 = { version = "0.5", optional = true }
 serde_json = { version = "1", optional = true }
-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
-ureq = { version = "2.12", default-features = false, features = ["json"], optional = true }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"], optional = true }
 
 [[bin]]
 name = "snapshot"

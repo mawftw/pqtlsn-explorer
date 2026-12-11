@@ -67,7 +67,8 @@ pub fn summary(a: &Account, d: &Value) -> String {
             }
             s
         }
-        "seat" => format!("seat, open requests {}", d["open_requests"]),
+        "seat" if d["retired"] == true => format!("seat (retired layout), expiry slot {}", d["expiry"]),
+        "seat" => format!("seat, expiry slot {}", d["expiry"]),
         "seat_closed" => "seat closed".into(),
         "closed" => "account closed".into(),
         _ => format!("other account ({} B)", a.data.len()),

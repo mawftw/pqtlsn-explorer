@@ -79,7 +79,7 @@ tr.flash td { animation: flash 1.2s ease-out; }
 .s-released { color: var(--lilac); }
 .s-fulfilled { color: var(--mint); }
 .s-unanswered { color: var(--sand); }
-.s-no_answer, .s-expired { color: var(--rose); }
+.s-no_answer, .s-expired, .s-faulted { color: var(--rose); }
 .s-closed { color: var(--ink-faint); }
 .trail { color: var(--ink-faint); font-size: 12px; margin-top: 4px; }
 .empty { color: var(--ink-faint); font-size: 14px; }
