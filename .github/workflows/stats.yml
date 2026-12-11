@@ -51,14 +51,24 @@ jobs:
       - name: Without a cached index, start from the published one
         if: steps.cache.outputs.cache-matched-key == ''
         run: |
-          # Only an index of the same program, and only a SQLite file.
-          if [ "$(curl -fsSL "$SITE/stats.json" | jq -r .summary.program)" = "$PROGRAM" ] \
-            && curl -fsSL -o index.db "$SITE/index.db" && head -c 15 index.db | grep -q 'SQLite format 3'; then
-            echo "starting from the published index"
-          else
-            rm -f index.db
-            echo "no published index of $PROGRAM: reading the history from the start"
+          # Start from the history only when there is none of this program to start from: the endpoint
+          # may no longer serve old transactions, and a shorter index must never replace the published
+          # one. A page that is there but cannot be read (a network error) stops the run; the next one
+          # tries again.
+          code=$(curl -sS --retry 3 -o published.json -w '%{http_code}' "$SITE/stats.json" || true)
+          if [ "$code" = 404 ]; then
+            echo "nothing published yet: reading the history from the start"; exit 0
+          elif [ "$code" != 200 ]; then
+            echo "::error::$SITE/stats.json answered '$code'; not starting over"; exit 1
+          elif [ "$(jq -r .summary.program published.json)" != "$PROGRAM" ]; then
+            echo "the published index is of another program: reading the history of $PROGRAM from the start"; exit 0
           fi
+          curl -fsSL --retry 3 -o index.db "$SITE/index.db"
+          # The whole file is sound, and holds at least what the page was built from.
+          [ "$(sqlite3 index.db 'PRAGMA integrity_check')" = ok ]
+          [ "$(sqlite3 index.db 'SELECT COUNT(*) FROM tx')" -ge "$(jq .summary.transactions published.json)" ]
+          echo "starting from the published index"
+          rm published.json
       - name: Read new transactions into the index
         run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$PROGRAM" --db index.db > /dev/null
       # Also when the backfill failed midway: what it read is kept, and the next run goes on from there.

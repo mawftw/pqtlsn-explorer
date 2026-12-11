@@ -28,15 +28,18 @@
 
       <section class="stats">
         <div class="stat"><span>Requests</span><b id="n-requests">…</b></div>
-        <div class="stat"><span>Proved and released</span><b id="n-released">…</b></div>
+        <div class="stat"><span>Released, of settled</span><b id="n-released">…</b></div>
         <div class="stat"><span>Seats created</span><b id="n-seats">…</b></div>
         <div class="stat"><span>Transactions read</span><b id="n-tx">…</b></div>
       </section>
 
       <h2>How requests ended</h2>
       <p class="note">
-        A request is sealed when the prover commits the server's response, and released when the seat signs its
-        half of the session. "Seat silent" is the program's own record (<code>pqtlsn/silent</code>) of a seat that never released.
+        In the words of upstream's explorer. A request is committed when the prover seals the server's response
+        on-chain, and released when the seat releases the key; anyone may then open the response to its
+        conclusion (fulfilled, unanswered, no answer or faulted), which the request account holds and the ledger
+        does not log, so this page does not tell those apart. "The seat stayed silent" is the program's own
+        record (<code>pqtlsn/silent</code>) of a seat that never released.
       </p>
       <div id="outcomes" class="bars"></div>
 
@@ -88,7 +91,10 @@
       </div>
 
       <h2>Compute units per step</h2>
-      <p class="note">Average compute units of each instruction, over its successful transactions.</p>
+      <p class="note">
+        Average compute units of each instruction, over the successful transactions that hold it alone: a
+        transaction's compute units are those of all its instructions together.
+      </p>
       <div id="steps" class="bars"></div>
 
       <h2>Fees paid at settlement</h2>

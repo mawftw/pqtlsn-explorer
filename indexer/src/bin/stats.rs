@@ -33,14 +33,17 @@ r AS (
            MAX(name = 'SETTLE') AS settled
     FROM steps GROUP BY request
 ),
+-- Outcomes in upstream's words (its explorer's `stateWords`). A released request is opened later to
+-- its conclusion (fulfilled, unanswered, no answer, faulted), which only the request account holds:
+-- the ledger does not log it, so it is not told apart here.
 -- A seat is silent only where the program says so (its `pqtlsn/silent` event): a sealed request can
 -- also end unreleased with no fault of the seat's (a fact never posted, a retired layout).
 quiet AS (SELECT DISTINCT s.request FROM silent s JOIN tx t ON t.id = s.tx WHERE t.ok)
 SELECT r.*, r.request IN (SELECT request FROM quiet) AS silent,
        CASE WHEN NOT settled THEN 'not settled yet'
-            WHEN released THEN 'proved, released by the seat'
-            WHEN r.request IN (SELECT request FROM quiet) THEN 'sealed, never released by the seat'
-            ELSE 'settled without a proof' END AS outcome
+            WHEN released THEN 'released: the seat released the key'
+            WHEN r.request IN (SELECT request FROM quiet) THEN 'expired: the seat stayed silent'
+            ELSE 'expired without a release' END AS outcome
 FROM r
 ";
 
@@ -108,8 +111,8 @@ GROUP BY role, c.mint ORDER BY 5 DESC
 ";
 
 /// Every transaction a request took, failed ones too (a failed transaction still pays its fee), by
-/// who paid for it: the prover (whoever committed the response), the requester (whoever paid for its
-/// creation), both (a request proved by its own requester), or someone else (anyone may open,
+/// who paid for it: the prover (whoever committed the response), the requester (who owns the request,
+/// whoever paid for its creation), both (a request proved by its own requester), or someone else (anyone may open,
 /// settle or close). Rent a party put down and got back nets out of its SOL change.
 const COSTS: &str = "
 -- Failed transactions count (they cost their payer), but only for a request that exists: one that
@@ -118,7 +121,8 @@ WITH parts AS (SELECT DISTINCT i.request, t.id, t.payer, t.fee, t.compute_units,
                FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM req)),
 prover AS (SELECT i.request, MAX(json_extract(i.accounts, '$.submitter')) AS who
            FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'COMMIT' GROUP BY 1),
-requester AS (SELECT i.request, MAX(json_extract(i.accounts, '$.payer')) AS who
+-- The requester owns the request; a sponsor may pay for its creation (CreateRequest's `payer`).
+requester AS (SELECT i.request, MAX(json_extract(i.accounts, '$.requester')) AS who
               FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'CREATE_REQUEST' GROUP BY 1),
 per AS (SELECT p.request,
                CASE WHEN p.payer = pr.who AND p.payer = rq.who THEN 'requester proving itself'
@@ -134,9 +138,13 @@ FROM per GROUP BY role ORDER BY 2 DESC
 ";
 
 /// Compute units per program instruction, the cost of each step on the chain.
+/// A transaction's compute units are those of all its instructions together, so a step is measured
+/// only on successful transactions that hold it alone (RELEASE and OPEN often go together).
 const STEPS: &str = "
 SELECT name AS step, COUNT(*) AS count, AVG(compute_units) AS compute_units
-FROM ix JOIN tx ON tx.id = ix.tx WHERE ok GROUP BY name ORDER BY 3 DESC
+FROM ix JOIN tx ON tx.id = ix.tx
+WHERE ok AND (SELECT COUNT(*) FROM ix j WHERE j.tx = ix.tx) = 1
+GROUP BY name ORDER BY 3 DESC
 ";
 
 fn main() {
@@ -276,8 +284,8 @@ mod tests {
         &s.iter().find(|(n, _)| *n == name).unwrap().1
     }
 
-    /// Four requests under one seat: released, sealed and never released (a failed release does not
-    /// count), settled without a proof, and still open.
+    /// Five requests under one seat: released, left silent by the seat (a failed release does not
+    /// count), expired without a release (twice) and still open.
     #[test]
     fn outcomes_seat_rates_and_fees_follow_the_instructions() {
         let mut db = db::open(":memory:").unwrap();
@@ -293,7 +301,9 @@ mod tests {
         step(&mut db, false, "evil", "CREATE_SEAT", &[("owner", "evil"), ("seat", "Fake")], &[]);
         step(&mut db, false, "evil", "SETTLE", &[("request", "Z"), ("seat", "S")], &[]);
         for r in ["A", "B", "C", "D", "E"] {
-            step(&mut db, true, "rq", "CREATE_REQUEST", &[("payer", "rq"), ("request", r), ("seat", "S")], &[]);
+            // D's creation is paid by a sponsor: the requester (who owns the request) signs, but does not pay.
+            let payer = if r == "D" { "sp" } else { "rq" };
+            step(&mut db, true, payer, "CREATE_REQUEST", &[("payer", payer), ("requester", "rq"), ("request", r), ("seat", "S")], &[]);
         }
         for r in ["A", "B", "E"] {
             step(&mut db, true, "pv", "COMMIT", &[("submitter", "pv"), ("request", r), ("seat", "S")], &[]);
@@ -313,14 +323,24 @@ mod tests {
         // never posted, or a retired layout): no proof, and not counted against the seat.
         step(&mut db, true, "x", "SETTLE", &settle("E"), &[]);
 
+        // One transaction holding two steps (as RELEASE + OPEN often do): its compute units are the
+        // two together, so neither step's average may count them.
+        let both = Tx { signature: "bundle", program: "prog", slot: 999, block_time: Some(86_999), ok: true, payer: "x", fee: 5000, compute_units: Some(900_000), payer_delta: -5000 };
+        let ix = |name: &str| Ix { name: name.into(), tag: 0, accounts: [("request".to_string(), json!("A"))].into_iter().collect(), fields: None };
+        add_tx(&mut db, &both, &[ix("RELEASE"), ix("OPEN")], &[], &[]).unwrap();
+
         let (summary, s) = compute(&db).unwrap();
         assert_eq!(summary["requests"], json!(5));
+        let steps = section(&s, "steps");
+        let cu = |step: &str| steps.iter().find(|r| r["step"] == json!(step)).map(|r| r["compute_units"].clone());
+        assert_eq!(cu("RELEASE"), Some(json!(1000.0)));
+        assert_eq!(cu("OPEN"), None);
         assert_eq!(summary["seats"], json!(1));
 
         let outcome = |o: &str| section(&s, "outcomes").iter().find(|r| r["outcome"] == json!(o)).map(|r| r["requests"].clone());
-        assert_eq!(outcome("proved, released by the seat"), Some(json!(1)));
-        assert_eq!(outcome("sealed, never released by the seat"), Some(json!(1)));
-        assert_eq!(outcome("settled without a proof"), Some(json!(2)));
+        assert_eq!(outcome("released: the seat released the key"), Some(json!(1)));
+        assert_eq!(outcome("expired: the seat stayed silent"), Some(json!(1)));
+        assert_eq!(outcome("expired without a release"), Some(json!(2)));
         assert_eq!(outcome("not settled yet"), Some(json!(1)));
 
         let seats = section(&s, "seats");
@@ -342,7 +362,7 @@ mod tests {
         let list = section(&s, "requests");
         assert_eq!(list.len(), 5);
         let a = list.iter().find(|r| r["request"] == json!("A")).unwrap();
-        assert_eq!(a["outcome"], json!("proved, released by the seat"));
+        assert_eq!(a["outcome"], json!("released: the seat released the key"));
         assert!(a["url"].as_str().unwrap().starts_with("https://example.org/"));
         assert_eq!(a["create_signature"], json!("sig5"));
         assert!(a["settle_signature"].as_str().is_some());
@@ -352,9 +372,11 @@ mod tests {
         // The prover paid for COMMIT and SEAL of A, B and E: two transactions per request.
         let prover = section(&s, "costs").iter().find(|r| r["role"] == json!("prover")).unwrap().clone();
         assert_eq!((&prover["requests"], &prover["transactions"]), (&json!(3), &json!(2.0)));
-        // Someone else paid for the release and settlement of A, B, C and E; not for the made-up Z.
-        let other = section(&s, "costs").iter().find(|r| r["role"] == json!("someone else")).unwrap().clone();
-        assert_eq!(other["requests"], json!(4));
+        // Someone else paid for the release and settlement of A, B, C and E, and the sponsor for the
+        // creation of D; nobody for the made-up Z.
+        let role = |name: &str| section(&s, "costs").iter().find(|r| r["role"] == json!(name)).unwrap().clone();
+        assert_eq!(role("someone else")["requests"], json!(5));
+        assert_eq!(role("requester")["requests"], json!(4));
     }
 
     /// A token account that fills two roles in one settlement cannot be split, and is left out.

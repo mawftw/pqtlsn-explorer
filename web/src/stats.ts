@@ -57,16 +57,16 @@ function txLink(sig: Row[string] | undefined, label: string): Node {
 
 /** Short outcome labels for the requests table; the full one is the badge's tooltip. */
 const OUTCOME_SHORT: Record<string, string> = {
-  "proved, released by the seat": "released",
-  "settled without a proof": "no proof",
-  "sealed, never released by the seat": "seat silent",
+  "released: the seat released the key": "released",
+  "expired without a release": "expired",
+  "expired: the seat stayed silent": "seat silent",
   "not settled yet": "open",
 };
 
 const OUTCOME_TONE: Record<string, string> = {
-  "proved, released by the seat": "good",
-  "settled without a proof": "warn",
-  "sealed, never released by the seat": "bad",
+  "released: the seat released the key": "good",
+  "expired without a release": "warn",
+  "expired: the seat stayed silent": "bad",
 };
 
 function draw(s: Stats) {
@@ -77,8 +77,11 @@ function draw(s: Stats) {
   $("n-requests").textContent = fmt(num(sum.requests));
   $("n-seats").textContent = fmt(num(sum.seats));
   $("n-tx").textContent = fmt(num(sum.transactions));
-  const released = num(s.outcomes.find((o) => o.outcome === "proved, released by the seat")?.requests);
-  $("n-released").textContent = `${fmt((released * 100) / Math.max(1, num(sum.requests)))}%`;
+  // Of the settled requests: one still open has not ended either way.
+  const count = (o: string) => num(s.outcomes.find((r) => r.outcome === o)?.requests);
+  const released = count("released: the seat released the key");
+  const settled = num(sum.requests) - count("not settled yet");
+  $("n-released").textContent = `${fmt((released * 100) / Math.max(1, settled))}%`;
 
   bars($("outcomes"), s.outcomes.map((o) => ({ label: String(o.outcome), value: num(o.requests), text: fmt(num(o.requests)), tone: OUTCOME_TONE[String(o.outcome)] })));
 

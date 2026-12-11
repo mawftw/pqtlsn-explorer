@@ -97,6 +97,21 @@ _Last updated: 2026-12-10_
     fact never posted or a retired layout is not the seat's fault. An older index reads its settlements
     again once (`PRAGMA user_version` 1). Devnet numbers did not change (2 silent, both with the event).
 
+- 2026-12-11, second review (Codex, gpt-6.2-astra), checked against upstream's program and explorer:
+  - Compute units per step are measured only on transactions that hold that step alone: 27 transactions
+    bundle RELEASE and OPEN, and each step used to get the pair's total. Corrected: `RELEASE` is about 70k
+    and `OPEN` about 381k, not 219k and 462k as written above.
+  - Outcomes use the words of upstream's explorer (`stateWords`): "released: the seat released the key",
+    "expired: the seat stayed silent", "expired without a release". "Proved" was too strong: a released
+    request is opened later to fulfilled, unanswered, no answer or faulted, which the ledger does not log.
+    The headline share is of settled requests, not of all.
+  - Request URLs stay on the page as plain text, as upstream's explorer shows them.
+  - The cost table's requester is CreateRequest's `requester`, not its `payer`: a sponsor can pay
+    (1 request on devnet).
+  - On a cache miss the workflow starts from the published index; it starts the history over only when
+    nothing of this program is published (404, or another program). A page or file that cannot be read,
+    a database that fails `integrity_check`, or one with fewer transactions than the page stops the run.
+
 ## Upstream on 2026-12-10
 
 - 62 commits in one day. Upstream now has its own explorer (`explorer/`, `docs/EXPLORER.md`, live at
@@ -114,16 +129,30 @@ _Last updated: 2026-12-10_
    about 1.6x the vacuumed size), and if it grows large, store each address once and point at it (the
    `ix.accounts` JSON is most of the file).
 3. Drop our demo workaround once the local demo is re-verified at the new upstream.
-4. Left from the review, smaller:
-   - A SETTLE after a lapsed claim only reopens the request (upstream `settle`, `claim_lapsed`): it is
-     counted as settled. None on devnet yet. Telling it apart needs the request's state or its token moves.
+4. Left from the two reviews (none of these is on devnet yet unless said):
+   - Lifecycles the ledger alone cannot tell (see the open question on state events): a SETTLE after a
+     lapsed claim only reopens the request (upstream `settle`, `claim_lapsed`) but is counted as settled;
+     a released request's conclusion (fulfilled, unanswered, no answer, faulted) is in the request account
+     only; a request address can be used again after `CloseRequest` (requester + nonce), which would merge
+     two requests into one row (the CreateRequest nonce, if the wire crate decodes it, could split them).
    - The fees table's "prover" column includes the prover's bond coming back: label it "paid out at
-     settlement" or take the bond out.
-   - The page's "proved" share divides by all requests, open ones included; divide by settled ones.
+     settlement" or take the bond out. It also takes whole-transaction token changes, not the SETTLE's.
+   - `watch`: two changes of one account in one slot keep only the first decoded state (key
+     `(address, slot)`), and it subscribes at `confirmed` without reconciling forks. Not used for the page.
+   - Coverage: `backfill` stops paging at the first kept signature, so a hole left before `pending`
+     existed would not be found; a run that keeps no coverage boundary cannot tell. A one-off check:
+     compare the endpoint's signature count with `tx`.
+   - An index from before the `tx` cost columns (payer, fee, compute_units, payer_delta) is not
+     migrated; only local copies that old exist.
    - Self-host the fonts (Google Fonts sees every visitor); give the build job `contents: read` only and
      `pages`/`id-token` to the deploy job; pin actions to commit SHAs.
 
 ## Open questions
 
 - Will upstream add request state-change events? This decides between event indexing and snapshot diffing.
+  Proposed upstream earlier, no answer; we do not ask again (we show help by shipped work). The two reviews
+  of 2026-12-11 found that most of what the index cannot tell comes from this one gap: a request's
+  conclusion after it is opened (fulfilled, unanswered, no answer, faulted), a SETTLE that only reopens a
+  lapsed claim, and where one lifetime of a request address ends. Only `pqtlsn/silent` is logged today.
+  Until then, the way to see them is the watcher on a host that stays up (snapshots of request accounts).
 - Hosting: devnet now exists, so a small VPS for the watcher becomes useful; not chosen yet.
