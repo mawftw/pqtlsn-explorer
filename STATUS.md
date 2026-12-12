@@ -149,8 +149,32 @@ _Last updated: 2026-12-10_
 - **Elsewhere.** Only `dregg-winter-workshop` (panzk sem_vm, dsig-binfield) and `dsig-v2` moved; nothing
   else on Solana.
 
+## Checkpoint 2026-12-12, 01:00 UTC
+
+- **The hourly schedule still never fired**, nine hours after the new expression: every run is still a
+  manual one. Not yet disabled and re-enabled (see Next: do it with the redeploy work below, or the first
+  scheduled run only stops at the program-id check).
+- **Devnet was redeployed at new ids** (upstream 210d2ed, 2026-12-11 16:57-16:59 UTC), all built from
+  `9846e74`: sol-pqtlsn is now `GV2fcXGfYYjG7nfPVyQz5EHHRdMXstRqwWJTjTEkZjA3` (request `PQSLREQD`, seat
+  `PQSLSEA2`, statement v1, release v3); the old ids, ours `6XuB9…` included, are closed. The old program's
+  last transaction is 16:51 UTC (747 signatures); the new one had 158 signatures by 18:43 UTC. The core
+  programs of `210d2ed`, `13b23d5` and `31013b6` are byte for byte `9846e74`'s; only the consumer was
+  upgraded in place (18:33 UTC).
+- **So our page now shows a closed deployment.** Its numbers are still right for that deployment, and our
+  `index.db` is now the only kept record of it (its request accounts are gone).
+- **Pin.** Bump the wire crate to `9846e74`, the deployed build, not `main`: e704d04 ("attribution", after the
+  deploy) changes `sol/wire` account and instruction layouts again, not deployed.
+- **Upstream since a77ef76** (19 commits, to c8da7fb): the redeploy; audit fixes on the notary and sol sides;
+  "attribution" rounds 1-3 (the seat endorses an atomic Commit; reopen; pool template buffer), not deployed;
+  attested seats in the registry sentry and lockfile watchtower; explorer tests replay recorded devnet tapes.
+  BUILDING's missing list for an explorer and for provers is unchanged.
+- emberian/pqtlsn#1 still open, no reply. Elsewhere only `dregg-winter-workshop` moved.
+
 ## Next
 
+0. **Follow the redeploy first:** pin `9846e74`, regenerate `layouts.json`, point `PROGRAM` at `GV2fcX…`,
+   build a fresh index, keep the old deployment's `index.db` and `stats.json` as a frozen archive, then
+   disable and re-enable the workflow and check that a scheduled run lands.
 1. Next, from upstream's aims (CLAUDE.md, "What upstream is for"):
    - **Operators.** Group seats by their owner: on devnet 37 seats have 27 owners, one owner runs 5.
      Upstream's trust model says combining seats helps only across different operators, and its docs
