@@ -259,10 +259,23 @@ api.open-meteo.com complete no post-quantum group.
    stays up. Upstream measured 1.39 GB at peak for prover and notary together; a seat alone is not measured here.
 4. dregg's open issues: mostly deep node work in a large Lean and Rust code base; not a first step for us.
 
+## Plan step 1: a dependable base, 2026-12-12
+
+- `.github/workflows/ci.yml` runs the tests, the type check and the page build on every push and pull request.
+  The publishing workflow also runs the tests before it reads the chain.
+- `index.db` is published through `VACUUM INTO`: compact and out of WAL mode, so it opens read-only on its own.
+  The archive's file was converted the same way; its SQL dump is identical before and after.
+- The page says when the chain was last read (table `last_read`, set by `backfill` once a run is complete),
+  apart from its newest transaction. It warns when that is over a day old, or when known transactions are still
+  `pending`.
+- Fees: a pool prover's returned bond has its own row. The bond is measured from what the escrow took in at
+  `CLAIM`, not recomputed from the terms. Devnet: provers were paid 4,000 test DREGG in fees for 2 requests and
+  got 315 of bond back. The archive's table had 630 of bonds inside its 18,630; its page carries a correction.
+
 ## Next
 
-The full plan, in order and with what "done" means for each step, is in [`PLAN.md`](PLAN.md) (a draft until the
-maintainer approves it). Below are the details it refers to.
+The full plan, in order and with what "done" means for each step, is in [`PLAN.md`](PLAN.md).
+Done so far: 1.1, 1.2, and 1.5's fees table; 1.3 but for the job on the laptop. Next: that job, then phase 2. Below are the details it refers to.
 
 0. Check that a scheduled run of the workflow lands. As of 2026-12-12 02:30 UTC none ever has (19 hours,
    two cron expressions, disabled and re-enabled at 01:13); manual runs all succeed. Nothing on our side
@@ -275,9 +288,8 @@ maintainer approves it). Below are the details it refers to.
    - Later, on a host that stays up: run an independent seat, or a published notary. dregg's horizon map
      queues "an independently deployed, published notary", and pqtlsn's BUILDING lists "a public notary
      to point at" as missing. Needs the VPS, and the maintainer's go-ahead.
-2. Size, for later (not a problem yet): `VACUUM` the index before publishing it (the published copy is
-   about 1.6x the vacuumed size), and if it grows large, store each address once and point at it (the
-   `ix.accounts` JSON is most of the file).
+2. Size, for later (not a problem yet): if the index grows large, store each address once and point at it
+   (the `ix.accounts` JSON is most of the file).
 3. Drop our demo workaround once the local demo is re-verified at the new upstream.
 4. Left from the two reviews (none of these is on devnet yet unless said):
    - Lifecycles the ledger alone cannot tell (see the open question on state events): a SETTLE after a
@@ -285,8 +297,6 @@ maintainer approves it). Below are the details it refers to.
      a released request's conclusion (fulfilled, unanswered, no answer, faulted) is in the request account
      only; a request address can be used again after `CloseRequest` (requester + nonce), which would merge
      two requests into one row (the CreateRequest nonce, if the wire crate decodes it, could split them).
-   - The fees table's "prover" column includes the prover's bond coming back: label it "paid out at
-     settlement" or take the bond out. It also takes whole-transaction token changes, not the SETTLE's.
    - `watch`: two changes of one account in one slot keep only the first decoded state (key
      `(address, slot)`), and it subscribes at `confirmed` without reconciling forks. Not used for the page.
    - Coverage: `backfill` stops paging at the first kept signature, so a hole left before `pending`

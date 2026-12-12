@@ -70,6 +70,8 @@ jobs:
           [ "$(sqlite3 index.db 'SELECT COUNT(*) FROM tx')" -ge "$(jq .summary.transactions published.json)" ]
           echo "starting from the published index"
           rm published.json
+      - name: Test before reading, so a broken decoder never reaches the page
+        run: cargo test -q -p pqtlsn-explorer-indexer
       - name: Read new transactions into the index
         run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$PROGRAM" --db index.db > /dev/null
       # Also when the backfill failed midway: what it read is kept, and the next run goes on from there.
@@ -94,7 +96,10 @@ jobs:
           PAGES=1 npx vite build
           # The stats page is the front page, and the index is published beside it.
           cp dist/stats.html dist/index.html
-          cp ../index.db dist/index.db
+          # A compact copy, out of WAL mode: a WAL file downloaded alone does not open read-only.
+          sqlite3 ../index.db "VACUUM INTO 'dist/index.db'"
+          [ "$(sqlite3 -readonly dist/index.db 'PRAGMA integrity_check')" = ok ]
+          [ "$(sqlite3 -readonly dist/index.db 'SELECT COUNT(*) FROM tx')" = "$(sqlite3 ../index.db 'SELECT COUNT(*) FROM tx')" ]
       - name: Refuse to publish local paths
         run: |
           # Only the files we build: stats.json and index.db hold chain data, which anyone can write

@@ -1,6 +1,6 @@
 # Plan
 
-_Draft of 2026-12-12, for the maintainer's approval. `STATUS.md` says where we are; this file says where we go,
+_Approved by the maintainer on 2026-12-12. `STATUS.md` says where we are; this file says where we go,
 in what order, and how we know each step is done._
 
 ## Aim
@@ -42,7 +42,7 @@ None of these is true yet. The stats page is public, with known gaps (1.5), and 
 - **A. Explorer only.** Safe and cheap. But upstream has its own explorer, and nobody asked for more of ours.
 - **B. Upstream fixes only.** The most direct help. But it depends on one person's time to review, and leaves
   our published data to rot.
-- **C. Solid base, then outward (recommended).** Make what we publish dependable, then help in order of cost: one
+- **C. Solid base, then outward (chosen).** Make what we publish dependable, then help in order of cost: one
   small fix, then a table nobody has, then a service nobody else runs. Each phase is useful if we stop after it.
 
 ## Phase 1: make what we have dependable
