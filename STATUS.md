@@ -313,12 +313,31 @@ The script grows with the project: it finds workflows, lock files and published 
 folder, a new kind of dependency file, a strange dependency source or anything of ours that listens on the network.
 Tried on a copy with each of these added: all reported. The rule is in CLAUDE.md, the work per phase in PLAN.md.
 
+## Plan phase 2: the CloudFront delay, 2026-12-12
+
+**Ready, not sent: it waits for decision D1.** The fix is one local commit on top of upstream f088620, in the
+gitignored clone `reference/pqtlsn-fix` (branch `probe-first-byte`, pushing disabled); the pull request's text and
+diff are in the gitignored `notes/`. A new `Timing::server_hello` bounds the wait for a server's first byte after
+the ClientHello: 3 s while `choose_group` searches, 20 s in a session as before.
+
+- aws.amazon.com and api.bybit.com: 53 to 64 s before; after, 12 to 13 s in 52 of 56 runs. The other four took 18
+  to 122 s and were not traced. In two slow runs that were traced, with an earlier form of the fix, the time went
+  into opening the TCP connection; connections to unrelated hosts from this line are slow at times too.
+- Servers that answer are as fast as before; www.google.com and api.osv.dev still get MLKEM1024.
+- The new test fails without the fix (23 s) and passes with it (3 s), 32 times out of 32 with 8 at once.
+- Codex reviewed the first form and found that it shortened every read of a probe, not only the first; the final
+  form does not. Codex has not seen the final form.
+- Not run: `cargo fmt` and `clippy`, which upstream's CI requires. Neither is installed for this toolchain.
+- The cost: a server that takes over 3 s to begin its answer is passed over for that group.
+
+Upstream on 2026-12-12: no commit since f088620, the same devnet deployment, no answer on issue 1.
+
 ## Next
 
 The full plan, in order and with what "done" means for each step, is in [`PLAN.md`](PLAN.md).
 Done so far: 1.1, 1.2, 1.5's fees table, and 1.3 (its seven-day check runs to 2026-12-19). A job on the
 maintainer's laptop starts the workflow at login and every six hours while it is on; remove it once GitHub's
-schedule works or a host does it. Next: phase 2. Below are the details the plan refers to.
+schedule works or a host does it. Phase 2 is ready and waits for D1. Next after it: 1.4. Below are the details the plan refers to.
 
 0. Check that a scheduled run of the workflow lands. As of 2026-12-12 02:30 UTC none ever has (19 hours,
    two cron expressions, disabled and re-enabled at 01:13); manual runs all succeed. Nothing on our side
