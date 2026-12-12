@@ -107,6 +107,11 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
 ## Workflow
 
 - **Starting a session:** read `STATUS.md` first. It says where we stopped and what is next.
+  Then run `scripts/security-check.py` and handle what it reports.
+- **Security grows with the project.** A change that adds a new part (a folder, a workflow, a kind of dependency,
+  a published page, a key, a server, a new source of outside data) brings its protection in the same commit: a
+  check in `scripts/security-check.py` for what can be checked from outside, and a test with hostile input for
+  what reads outside data. The script reports parts it does not know; add to its lists only what has its checks.
 - **Ending a session:**
   1. Update `STATUS.md`.
   2. Commit.

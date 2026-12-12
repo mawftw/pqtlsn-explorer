@@ -125,6 +125,11 @@ last, and keep two changes of one account in one slot.
 - At the start of a session: upstream's commits, `sol/DEVNET.md`, replies to us, our last workflow run.
 - After a redeploy, the drill comes before any other work.
 - Codex reviews each phase before it is called done.
+- Security is part of each phase, not a later pass: a phase is done when `scripts/security-check.py` covers what it
+  added, and says "all fine". Phase 1.4: new layouts go through the hostile-input tests; a silence hidden by a
+  cut log is handled. Phase 3: what a server answers is hostile input, size and time are limited, and nothing of
+  it is shown unescaped. Phase 4: the hostile-transaction tests for each new program. Phase 5: key file rights,
+  open ports, updates, the backup rule and whether the seat answers, checked from outside.
 - Noticed, not planned: library documentation for embedding pqtlsn, checking upstream's release bytes from a
   GitHub runner, dregg's open node issues. Look again after phase 3.
 
