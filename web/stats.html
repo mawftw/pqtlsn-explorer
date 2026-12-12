@@ -81,8 +81,8 @@
       <p class="note">
         Upstream's trust model: one seat is one trust root, and combining answers helps only across seats run by
         different operators. The ledger shows which key created each seat (its owner), not who runs it: one
-        operator may hold several keys, so different owners here do not prove different operators. Upstream
-        lists a map from a seat's key to its operator as missing; this is the part the chain can tell.
+        operator may hold several keys, so different owners here do not prove different operators. This is
+        the part of the answer the chain can tell.
       </p>
       <div class="table-wrap">
         <table>
@@ -95,7 +95,6 @@
       <p class="note">
         Every transaction a request took, failed ones too, by who paid for it, averaged over the requests that party
         took part in. Net SOL is the payer's whole balance change: fees plus rent put down and not yet returned.
-        Upstream's <code>BUILDING.md</code> lists this measurement as missing.
       </p>
       <div class="table-wrap">
         <table>
@@ -110,7 +109,6 @@
         itself, how many the seat released, the prover fee it was offered (for others' requests only, in the
         program's mint, a devnet test token with no price), and per request what it paid in SOL. What it was paid
         is not shown: a requester proving itself pays itself, and a pool prover's bond comes back with its fee.
-        Upstream's <code>BUILDING.md</code> lists "aggregation over several provers" as missing.
       </p>
       <div class="table-wrap">
         <table>

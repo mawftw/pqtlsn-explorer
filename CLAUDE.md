@@ -8,8 +8,7 @@ the post-quantum TLS notary from the Dragon's Egg (dregg) project.
    fee totals, request volume. It complements upstream's own explorer, it does not compete with it.
 2. **Our live page** (`web/`): a small view over the same decoder; secondary.
 
-The upstream author endorsed an explorer and an API-value escrow on 2026-12-09. On 2026-12-10 upstream built
-both itself: a read-only explorer (`explorer/`, published at emberian.github.io/pqtlsn/sol/explorer/) and a
+Upstream has its own read-only explorer (`explorer/`, published at emberian.github.io/pqtlsn/sol/explorer/) and a
 two-sided escrow (`sol/escrow`). We do not rebuild either.
 
 ## The wider dregg project
@@ -50,15 +49,19 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
 - **Trust is per seat.** "One seat is one trust root"; "a pool answer is as good as its seat". A reader
   that needs more combines sessions on seats it believes have **different operators**. So what a
   consumer needs to know is how each seat behaved, and which seats one operator runs.
-- **What upstream lists as missing for builders** (`docs/BUILDING.md`, "The four ideas"): request state
-  events; an index before `CloseRequest`; a map from a seat's key to its operator; a measured picture of
-  what a prover spends per request against what it is offered, over several provers.
+- **What upstream lists for builders to add** (`docs/BUILDING.md`, "The four ideas"): an index before
+  `CloseRequest`; a map from a seat's key to its operator; a measured picture of what a prover spends per
+  request against what it is offered, over several provers.
 - **Our part:** the durable record behind those questions, done the way upstream works: decode only
   through the wire crate, generated not hand-copied, every number checkable on the ledger, narrow claims
   with dates. We do not rebuild what upstream has (response checking, the contradictions page, the escrow).
 
 ## Hard rules
 
+- **This repository is public and holds our own work.** Notes about other projects, and changes prepared for them, are
+  not kept here: no such note in a document, a comment or a commit message. What is written here is written for every
+  reader, upstream's author included: respectful, short, and with its evidence. A difference from upstream is stated as a
+  fact about our own method.
 - **Language.** Everything committed, pushed or posted publicly is in English: code, comments, docs, commit
   messages, issues, PRs. Conversation with the maintainer may be in another language. That is fine, but it
   never goes into the repo.
@@ -72,9 +75,8 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
 - **Upstream is read-only.** `reference/pqtlsn` is a gitignored checkout of the upstream repo, used for reading
   only. Changes to upstream go through a fork and a PR, and only when the maintainer asks.
 - **Never hand-copy layouts.** Decode accounts only through the `pqtlsn-sol-wire` crate. Layouts change
-  almost daily.
+  often.
   - `docs/LAYOUTS.md` upstream is authoritative.
-  - `docs/BUILDING.md` sometimes lags behind it.
   - Every account starts with an 8-byte magic. Check all 8 bytes.
 
 ## Upstream facts (verify before relying on them)
@@ -89,9 +91,8 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
 - Closed request accounts vanish, and `CloseRequest` becomes permissionless after a grace period. The indexer
   must therefore snapshot every account change and must not rely on reading history later.
 - Fees and bonds are paid in the DREGG token (Token-2022). SOL pays transaction fees and rent.
-- Upstream's explorer reads history from transactions on demand within a small RPC budget and keeps nothing.
-  Its docs list as missing: request state-change events, an index before `CloseRequest`, a map from a seat's
-  key to its operator, and a measured cost model for provers.
+- Upstream's explorer reads history from transactions on demand; we keep it. Its docs name what builders could add: an
+  index before `CloseRequest`, a map from a seat's key to its operator, and a measured cost model for provers.
 - Request events: upstream's `main` since 0e45890 logs `pqtlsn/request` when a request concludes and when it
   settles. The builds devnet got on 2026-12-12 (`16cd32e`, then `1b44a7f`) come after it.
 

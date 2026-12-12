@@ -6,7 +6,6 @@ first: it names the new program and the commit it was built from.
 
 We follow the program that runs and keep no archive of the one before it (decided 2026-12-12): once the page is
 published for the new program, the old one's index is gone from it. `6XuB9…`, archived before that, stays as it is.
-Upstream's CI need not be green for this: we only read the chain.
 
 ## New program id (the usual case)
 
@@ -52,6 +51,6 @@ before it, read with the old decoder, and stops there with an error, however man
   first of the two upgrades, stopped there again once the program was closed, and refused to read the whole history
   as the last build's.
 - The steps above, on devnet, from `GV2f…` (`9846e74`) to `aQTLjz5u…` (`1b44a7f`): all 201 transactions read. Four
-  requests and one seat compared with upstream's explorer (`STATUS.md`).
+  requests compared with upstream's explorer (`STATUS.md`).
 - Not seen on devnet yet: a `Settle` that logs `pqtlsn/unreleased` (both events so far came at a `Reopen`), and a failed
   transaction of this program.
