@@ -52,34 +52,17 @@ fn run() -> Res<()> {
         db::set_build(&db, slot, layouts["rev"].as_str().ok_or("layouts.json: no rev")?)?;
     }
 
-    // A CreateRequest kept before its terms were decoded: read its transaction again, once.
-    let missing = db::missing_fields(&db)?;
-    if !missing.is_empty() {
-        eprintln!("{} transactions to read again for their CreateRequest terms", missing.len());
+    // An index made before all we keep now was kept: read its transactions again, once.
+    let older = db::to_reread(&db)?;
+    if !older.is_empty() {
+        eprintln!("{} transactions to read again for what an older index did not keep", older.len());
     }
-    for (id, sig) in &missing {
-        let tx = call(&rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
-        std::thread::sleep(PAUSE);
-        if !tx.is_null() {
-            db::set_fields(&db, *id, &ledger::read(&tx, &program, &layouts).ixs)?;
+    for sig in &older {
+        if !read_into(&mut db, &rpc, &program, &layouts, ours, sig)? {
+            return Err(format!("{sig}: not returned by the endpoint; run again to finish reading an older index's transactions"));
         }
     }
-
-    // An index made before the program's `pqtlsn/unreleased` events were kept: read its settlements again, once.
-    let settles = db::settles_to_reread(&db)?;
-    if !settles.is_empty() {
-        eprintln!("{} settlements to read again for their logs", settles.len());
-    }
-    for (id, sig) in &settles {
-        let tx = call(&rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
-        std::thread::sleep(PAUSE);
-        if tx.is_null() {
-            return Err(format!("{sig}: not returned by the endpoint; run again to finish reading the settlements' logs"));
-        }
-        let r = ledger::read(&tx, &program, &layouts);
-        db::set_unreleased(&db, *id, &r.unreleased, r.log_cut)?;
-    }
-    db::unreleased_read(&db)?;
+    db::all_read(&db)?;
 
     // Signatures missed on an earlier run: try them again first.
     let missed = db::pending(&db)?;
@@ -168,6 +151,7 @@ fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &
         compute_units: r.compute_units,
         payer_delta: r.payer_delta,
         log_cut: r.log_cut,
+        position: r.position,
     };
     db::add_tx(db, &t, &r.ixs, &r.tokens, &r.unreleased)?;
     for ix in &r.ixs {

@@ -95,7 +95,8 @@
       <h2>What a request costs</h2>
       <p class="note">
         Every transaction a request took, failed ones too, by who paid for it, averaged over the requests that party
-        took part in. Net SOL is the payer's whole balance change: fees plus rent put down and not yet returned.
+        took part in. A transaction that served several requests is shared evenly between them. An upload counts where the
+        request took it: anyone may write a buffer that names any address. Net SOL is the payer's whole balance change: fees plus rent put down and not yet returned.
       </p>
       <div class="table-wrap">
         <table>
@@ -120,8 +121,8 @@
 
       <h2>Compute units per step</h2>
       <p class="note">
-        Average compute units of each instruction, over the successful transactions that hold it alone: a
-        transaction's compute units are those of all its instructions together.
+        Average compute units of each instruction, from the logs of the successful transactions: what the program's own
+        call used, with the programs it called.
       </p>
       <div id="steps" class="bars"></div>
 
@@ -130,7 +131,8 @@
         Measured from token balance changes, not from the amounts a request offered. A token account that fills two
         roles in one settlement (a requester proving its own request) cannot be split, and is left out. A prover that
         claims a checked request posts a bond and gets it back here, which is not a fee; the bond of one whose
-        response failed the check goes to the requester, and is in its refund. Devnet DREGG is a test token.
+        response failed the check goes to the requester, and is in its refund. A settlement in a transaction that moved its
+        escrow for another reason too is left out. Devnet DREGG is a test token.
       </p>
       <div class="table-wrap">
         <table>

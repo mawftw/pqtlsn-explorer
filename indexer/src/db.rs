@@ -25,7 +25,9 @@ CREATE TABLE IF NOT EXISTS tx (
     compute_units INTEGER,
     payer_delta   INTEGER NOT NULL,
     -- The node cut the transaction's log short: events the program logged may be missing.
-    log_cut       INTEGER NOT NULL DEFAULT 0
+    log_cut       INTEGER NOT NULL DEFAULT 0,
+    -- Its place in its block: with `slot`, the order the chain ran it in (`id` is the order we read it in).
+    position      INTEGER
 );
 CREATE TABLE IF NOT EXISTS ix (
     tx        INTEGER NOT NULL REFERENCES tx(id),
@@ -37,6 +39,8 @@ CREATE TABLE IF NOT EXISTS ix (
     accounts  TEXT NOT NULL,
     -- The instruction data's fields, where the wire crate decodes them (CreateRequest: its terms).
     fields    TEXT,
+    -- The compute units this call used, with what it called; none where the log does not say.
+    units     INTEGER,
     PRIMARY KEY (tx, pos)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_request ON ix(request);
@@ -92,19 +96,14 @@ pub fn open(path: &str) -> Res<Connection> {
     // WAL lets `stats` read while `watch` writes.
     db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
     db.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
-    // An index made before `ix.fields` existed: add the column; `backfill` fills it in.
-    let has_fields: bool = db
-        .query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('ix') WHERE name = 'fields'", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    if !has_fields {
-        db.execute_batch("ALTER TABLE ix ADD COLUMN fields TEXT").map_err(|e| e.to_string())?;
-    }
-    // The same for `tx.log_cut`.
-    let has_cut: bool = db
-        .query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('tx') WHERE name = 'log_cut'", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    if !has_cut {
-        db.execute_batch("ALTER TABLE tx ADD COLUMN log_cut INTEGER NOT NULL DEFAULT 0").map_err(|e| e.to_string())?;
+    // Columns an older index lacks: `backfill` reads its transactions again to fill them in.
+    for (table, column, kind) in [("ix", "fields", "TEXT"), ("tx", "log_cut", "INTEGER NOT NULL DEFAULT 0"), ("tx", "position", "INTEGER"), ("ix", "units", "INTEGER")] {
+        let has: bool = db
+            .query_row("SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2", [table, column], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if !has {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}")).map_err(|e| e.to_string())?;
+        }
     }
     Ok(db)
 }
@@ -150,6 +149,7 @@ pub struct Tx<'a> {
     pub compute_units: Option<u64>,
     pub payer_delta: i64,
     pub log_cut: bool,
+    pub position: Option<u64>,
 }
 
 pub struct Ix {
@@ -160,6 +160,8 @@ pub struct Ix {
     /// The data's fields, for an instruction the wire crate decodes; `{}` for a CreateRequest it
     /// cannot parse.
     pub fields: Option<serde_json::Value>,
+    /// The compute units the call used, where the log says so.
+    pub units: Option<u64>,
 }
 
 /// A seat the program logged as not having released the request committed to it.
@@ -178,10 +180,17 @@ pub struct TokenChange {
 /// One transaction with its program instructions and token balance changes, all or nothing.
 pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], unreleased: &[Unreleased]) -> Res<()> {
     let s = db.transaction().map_err(|e| e.to_string())?;
+    // One read again takes the place of what was kept of it.
+    let id: Option<i64> = s.query_row("SELECT id FROM tx WHERE signature = ?1", [t.signature], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    if let Some(id) = id {
+        for sql in ["DELETE FROM ix WHERE tx = ?1", "DELETE FROM token_change WHERE tx = ?1", "DELETE FROM unreleased WHERE tx = ?1", "DELETE FROM tx WHERE id = ?1"] {
+            s.execute(sql, [id]).map_err(|e| e.to_string())?;
+        }
+    }
     s.execute(
-        "INSERT INTO tx (signature, program, slot, block_time, ok, payer, fee, compute_units, payer_delta, log_cut)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![t.signature, t.program, t.slot, t.block_time, t.ok, t.payer, t.fee, t.compute_units, t.payer_delta, t.log_cut],
+        "INSERT INTO tx (id, signature, program, slot, block_time, ok, payer, fee, compute_units, payer_delta, log_cut, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![id, t.signature, t.program, t.slot, t.block_time, t.ok, t.payer, t.fee, t.compute_units, t.payer_delta, t.log_cut, t.position],
     )
     .map_err(|e| e.to_string())?;
     let id = s.last_insert_rowid();
@@ -189,8 +198,8 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], u
     for (pos, ix) in ixs.iter().enumerate() {
         let role = |r: &str| ix.accounts.get(r).and_then(|v| v.as_str()).map(String::from);
         s.execute(
-            "INSERT INTO ix (tx, pos, name, tag, request, seat, accounts, fields) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id, pos, ix.name, ix.tag, role("request"), role("seat"), serde_json::Value::Object(ix.accounts.clone()).to_string(), ix.fields.as_ref().map(|f| f.to_string())],
+            "INSERT INTO ix (tx, pos, name, tag, request, seat, accounts, fields, units) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, pos, ix.name, ix.tag, role("request"), role("seat"), serde_json::Value::Object(ix.accounts.clone()).to_string(), ix.fields.as_ref().map(|f| f.to_string()), ix.units],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -201,60 +210,30 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], u
         )
         .map_err(|e| e.to_string())?;
     }
-    add_unreleased(&s, id, unreleased)?;
+    for e in unreleased {
+        s.execute("INSERT OR IGNORE INTO unreleased (tx, request, seat) VALUES (?1, ?2, ?3)", params![id, e.request, e.seat]).map_err(|e| e.to_string())?;
+    }
     s.commit().map_err(|e| e.to_string())
 }
 
-fn add_unreleased(db: &Connection, tx: i64, unreleased: &[Unreleased]) -> Res<()> {
-    for e in unreleased {
-        db.execute("INSERT OR IGNORE INTO unreleased (tx, request, seat) VALUES (?1, ?2, ?3)", params![tx, e.request, e.seat])
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
+/// What an index must hold of each transaction, counted up when that grows (SQLite's `user_version`).
+const VERSION: i64 = 3;
 
-/// An index made before `unreleased` (`user_version` 0) or `tx.log_cut` (1) existed: its settlements, to
-/// read again once for their logs. Empty once `unreleased_read` has run.
-pub fn settles_to_reread(db: &Connection) -> Res<Vec<(i64, String)>> {
+/// The signatures an older index must read again, each once: a run that stops midway goes on from there.
+/// Empty once `all_read` has run.
+pub fn to_reread(db: &Connection) -> Res<Vec<String>> {
     let v: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-    if v >= 2 {
+    if v >= VERSION {
         return Ok(Vec::new());
     }
-    let mut q = db
-        .prepare("SELECT DISTINCT tx.id, tx.signature FROM tx JOIN ix ON ix.tx = tx.id WHERE tx.ok AND ix.name = 'SETTLE' ORDER BY tx.id")
-        .map_err(|e| e.to_string())?;
-    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+    let mut q = db.prepare("SELECT signature FROM tx WHERE position IS NULL ORDER BY id").map_err(|e| e.to_string())?;
+    let rows = q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
-/// The events of a transaction read again, and whether its log was cut.
-pub fn set_unreleased(db: &Connection, tx: i64, unreleased: &[Unreleased], log_cut: bool) -> Res<()> {
-    db.execute("UPDATE tx SET log_cut = ?2 WHERE id = ?1", params![tx, log_cut]).map_err(|e| e.to_string())?;
-    add_unreleased(db, tx, unreleased)
-}
-
-/// Every settlement has been read for its events: new ones are read with them.
-pub fn unreleased_read(db: &Connection) -> Res<()> {
-    db.execute_batch("PRAGMA user_version = 2").map_err(|e| e.to_string())
-}
-
-/// Transactions with a CreateRequest whose fields are not filled in (read before `ix.fields`
-/// existed): their id and signature.
-pub fn missing_fields(db: &Connection) -> Res<Vec<(i64, String)>> {
-    let mut q = db
-        .prepare("SELECT DISTINCT t.id, t.signature FROM ix i JOIN tx t ON t.id = i.tx WHERE i.name = 'CREATE_REQUEST' AND i.fields IS NULL")
-        .map_err(|e| e.to_string())?;
-    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
-    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
-}
-
-/// Fill in the fields of a transaction's instructions, read again.
-pub fn set_fields(db: &Connection, tx: i64, ixs: &[Ix]) -> Res<()> {
-    for (pos, ix) in ixs.iter().enumerate() {
-        db.execute("UPDATE ix SET fields = ?3 WHERE tx = ?1 AND pos = ?2", params![tx, pos, ix.fields.as_ref().map(|f| f.to_string())])
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+/// Every transaction is kept as this version keeps it.
+pub fn all_read(db: &Connection) -> Res<()> {
+    db.execute_batch(&format!("PRAGMA user_version = {VERSION}")).map_err(|e| e.to_string())
 }
 
 /// One account change seen by `watch`: kept unless it decodes the same as the last one kept for
@@ -290,28 +269,36 @@ pub fn add_change(db: &Connection, program: &str, address: &str, slot: u64, lamp
 mod tests {
     use super::*;
 
-    /// An index from before `tx.log_cut`: it opens, its settlements are read again once, and the mark
-    /// lands on the right transaction.
+    fn tx(signature: &str, position: Option<u64>) -> Tx<'_> {
+        Tx { signature, program: "P", slot: 1, block_time: Some(1), ok: true, payer: "A", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false, position }
+    }
+
+    /// An index from before `tx.position` and `ix.units`: it opens, its transactions are read again once, and each
+    /// takes its own place, with nothing of what was kept before left beside it.
     #[test]
-    fn an_older_index_reads_its_settlements_again_once() {
+    fn an_older_index_reads_its_transactions_again_once() {
         let path = std::env::temp_dir().join(format!("pqtlsn-explorer-old-{}.db", std::process::id()));
         let path = path.to_str().unwrap();
         let mut db = open(path).unwrap();
-        let ix = || Ix { name: "SETTLE".into(), tag: 12, accounts: serde_json::Map::new(), fields: None };
+        let ix = |units| Ix { name: "SETTLE".into(), tag: 12, accounts: serde_json::Map::new(), fields: None, units };
+        let moved = || [TokenChange { account: "T".into(), mint: "M".into(), decimals: 6, delta: 1 }];
+        let event = || [Unreleased { request: "R".into(), seat: "S".into() }];
         for sig in ["S1", "S2"] {
-            let t = Tx { signature: sig, program: "P", slot: 1, block_time: Some(1), ok: true, payer: "A", fee: 1, compute_units: None, payer_delta: -1, log_cut: false };
-            add_tx(&mut db, &t, &[ix()], &[], &[]).unwrap();
+            add_tx(&mut db, &tx(sig, None), &[ix(None), ix(None)], &moved(), &event()).unwrap();
         }
-        db.execute_batch("ALTER TABLE tx DROP COLUMN log_cut; PRAGMA user_version = 1").unwrap();
+        db.execute_batch("ALTER TABLE tx DROP COLUMN log_cut; ALTER TABLE tx DROP COLUMN position; ALTER TABLE ix DROP COLUMN units; ALTER TABLE ix DROP COLUMN fields; PRAGMA user_version = 2").unwrap();
         drop(db);
-        let db = open(path).unwrap();
-        let again = settles_to_reread(&db).unwrap();
-        assert_eq!(again.len(), 2);
-        set_unreleased(&db, again[1].0, &[], true).unwrap();
-        unreleased_read(&db).unwrap();
-        assert!(settles_to_reread(&db).unwrap().is_empty());
-        let cut: Vec<String> = db.prepare("SELECT signature FROM tx WHERE log_cut").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
-        assert_eq!(cut, ["S2"]);
+        let mut db = open(path).unwrap();
+        assert_eq!(to_reread(&db).unwrap(), ["S1", "S2"]);
+        add_tx(&mut db, &tx("S1", Some(7)), &[ix(Some(9))], &moved(), &event()).unwrap();
+        // A run that stopped here goes on with the other.
+        assert_eq!(to_reread(&db).unwrap(), ["S2"]);
+        add_tx(&mut db, &tx("S2", Some(8)), &[ix(Some(9))], &moved(), &[]).unwrap();
+        all_read(&db).unwrap();
+        assert!(to_reread(&db).unwrap().is_empty());
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((count("SELECT COUNT(*) FROM tx"), count("SELECT COUNT(*) FROM ix"), count("SELECT COUNT(*) FROM token_change"), count("SELECT COUNT(*) FROM unreleased")), (2, 2, 2, 1));
+        assert_eq!(count("SELECT position FROM tx WHERE id = 1 AND signature = 'S1'"), 7);
         drop(db);
         for end in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{path}{end}"));
@@ -326,8 +313,7 @@ mod tests {
         add_pending(&db, "S2").unwrap();
         add_pending(&db, "S1").unwrap();
         assert_eq!(pending(&db).unwrap(), ["S1", "S2"]);
-        let t = Tx { signature: "S1", program: "P", slot: 1, block_time: Some(1), ok: true, payer: "A", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false };
-        add_tx(&mut db, &t, &[], &[], &[]).unwrap();
+        add_tx(&mut db, &tx("S1", Some(0)), &[], &[], &[]).unwrap();
         assert_eq!(pending(&db).unwrap(), ["S2"]);
         assert!(has_tx(&db, "S1").unwrap());
     }

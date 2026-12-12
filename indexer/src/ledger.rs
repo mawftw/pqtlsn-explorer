@@ -3,7 +3,7 @@
 
 use crate::db::{Ix, Unreleased, TokenChange};
 use base64::Engine;
-use pqtlsn_sol_wire::{account::{event, request::MODE_POOL}, ix as wire};
+use pqtlsn_sol_wire::{account::{event, request::{EXPIRED, EXPIRED_UNRELEASED_BY_SEAT, MODE_POOL}}, ix as wire};
 use serde_json::{json, Value};
 
 /// Instruction tags and account lists, generated from the wire crate by `scripts/gen-layouts.sh`.
@@ -12,6 +12,8 @@ pub const LAYOUTS: &str = include_str!("../layouts.json");
 /// What the index keeps of one transaction.
 pub struct Read {
     pub slot: u64,
+    /// The transaction's place in its block.
+    pub position: Option<u64>,
     pub block_time: Option<i64>,
     pub ok: bool,
     pub payer: String,
@@ -32,7 +34,7 @@ pub struct Read {
 /// A `pqtlsn/request` event: what the program logs when a request concludes, and again when it settles.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestEvent {
-    /// Logged by the settlement; otherwise by the `Open` that concluded the request.
+    /// Logged by the settlement; otherwise by what concluded the request (an `Open`, or a sealed one's `Release`).
     pub settled: bool,
     /// The request's state and result code after the instruction.
     pub state: u8,
@@ -48,9 +50,23 @@ pub struct RequestEvent {
 pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
     let keys = account_keys(tx);
     let meta = &tx["meta"];
-    let events = own_events(tx, program);
+    let (events, units) = own_log(tx, program);
+    let requests: Vec<RequestEvent> = events.iter().filter_map(|e| request_event(e)).collect();
+    let mut unreleased: Vec<Unreleased> = events.iter().filter_map(|e| unreleased_event(e, layouts)).collect();
+    // A settlement logs its own event before the one against the seat: where the log was cut between the two, the
+    // first still says that the seat did not release.
+    for e in requests.iter().filter(|e| e.settled && (e.state, e.code) == (EXPIRED, EXPIRED_UNRELEASED_BY_SEAT)) {
+        if let (Some(seat), false) = (&e.seat, unreleased.iter().any(|u| u.request == e.request)) {
+            unreleased.push(Unreleased { request: e.request.clone(), seat: seat.clone() });
+        }
+    }
+    let mut ixs = program_instructions(tx, &keys, program, layouts);
+    for (ix, units) in ixs.iter_mut().zip(units) {
+        ix.units = units;
+    }
     Read {
         slot: tx["slot"].as_u64().unwrap_or(0),
+        position: tx["transactionIndex"].as_u64(),
         block_time: tx["blockTime"].as_i64(),
         ok: meta["err"].is_null(),
         // The fee payer is the first account key.
@@ -58,10 +74,10 @@ pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
         fee: meta["fee"].as_u64().unwrap_or(0),
         compute_units: meta["computeUnitsConsumed"].as_u64(),
         payer_delta: meta["postBalances"][0].as_i64().zip(meta["preBalances"][0].as_i64()).map_or(0, |(post, pre)| post - pre),
-        ixs: program_instructions(tx, &keys, program, layouts),
+        ixs,
         tokens: token_changes(tx, &keys),
-        unreleased: events.iter().filter_map(|e| unreleased_event(e, layouts)).collect(),
-        requests: events.iter().filter_map(|e| request_event(e)).collect(),
+        unreleased,
+        requests,
         // The validator's own line; a program's lines always start with `Program `.
         log_cut: meta["logMessages"].as_array().into_iter().flatten().any(|l| l == "Log truncated"),
     }
@@ -90,29 +106,41 @@ fn instructions(tx: &Value) -> impl Iterator<Item = &Value> {
     })
 }
 
-/// What the program itself logged as data, each event its parts: the `Program data:` lines written while it,
-/// not a program it called or that called it, is running. Those of a failed transaction never happened.
-fn own_events(tx: &Value, program: &str) -> Vec<Vec<Vec<u8>>> {
+/// One event: the parts of one `sol_log_data`.
+type Event = Vec<Vec<u8>>;
+
+/// What the log says of the program's own calls: the events it wrote (the `Program data:` lines written while it,
+/// not a program it called or that called it, is running), and the compute units each of its calls used, in the
+/// order they began. A failed transaction's events never happened.
+fn own_log(tx: &Value, program: &str) -> (Vec<Event>, Vec<Option<u64>>) {
     let b64 = base64::engine::general_purpose::STANDARD;
-    let mut running: Vec<&str> = Vec::new();
-    let mut out = Vec::new();
-    if !tx["meta"]["err"].is_null() {
-        return out;
-    }
+    // Each running program, and for ours which of its calls it is.
+    let mut running: Vec<(&str, usize)> = Vec::new();
+    let (mut events, mut units) = (Vec::new(), Vec::new());
     for line in tx["meta"]["logMessages"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         let words: Vec<&str> = line.split(' ').collect();
+        let top = running.last().copied();
         match words.as_slice() {
             // What a program prints (`Program log: ...`) is its own words, whatever they say.
             ["Program", "log:", ..] => {}
-            ["Program", id, "invoke", _] => running.push(id),
-            ["Program", id, "success"] | ["Program", id, "failed:", ..] if running.last() == Some(id) => {
+            ["Program", id, "invoke", _] => {
+                running.push((id, units.len()));
+                if *id == program {
+                    units.push(None);
+                }
+            }
+            ["Program", id, "consumed", used, "of", ..] if *id == program && top.is_some_and(|t| t.0 == program) => units[top.unwrap().1] = used.parse().ok(),
+            ["Program", id, "success"] | ["Program", id, "failed:", ..] if top.is_some_and(|t| t.0 == *id) => {
                 running.pop();
             }
-            ["Program", "data:", parts @ ..] if running.last() == Some(&program) => out.extend(parts.iter().map(|p| b64.decode(p).ok()).collect::<Option<Vec<_>>>()),
+            ["Program", "data:", parts @ ..] if top.is_some_and(|t| t.0 == program) => events.extend(parts.iter().map(|p| b64.decode(p).ok()).collect::<Option<Event>>()),
             _ => {}
         }
     }
-    out
+    if !tx["meta"]["err"].is_null() {
+        events.clear();
+    }
+    (events, units)
 }
 
 /// `[unreleased tag, request (32), seat (32)]`.
@@ -208,7 +236,7 @@ fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Valu
                 accounts.insert(label, json!(key));
             }
             let fields = create.then(|| create_request_fields(terms));
-            Some(Ix { name: name.unwrap_or_else(|| format!("tag {tag}")), tag, accounts, fields })
+            Some(Ix { name: name.unwrap_or_else(|| format!("tag {tag}")), tag, accounts, fields, units: None })
         })
         .collect()
 }
@@ -364,6 +392,39 @@ mod tests {
         assert_eq!((failed.unreleased.len(), failed.requests.len()), (0, 0));
     }
 
+    /// The settlement's own event comes before the one against the seat: a log cut between them still tells.
+    #[test]
+    fn a_log_cut_after_the_settlement_s_event_still_names_the_seat() {
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let line = |state: u8, code: u32| {
+            let mut body = vec![0u8; event::request::VALUE];
+            (body[event::request::KIND], body[event::request::STATE]) = (event::SETTLED, state);
+            body[event::request::CODE..event::request::CODE + 4].copy_from_slice(&code.to_le_bytes());
+            body[event::request::REQUEST..event::request::REQUEST + 32].copy_from_slice(&[1; 32]);
+            body[event::request::SEAT..event::request::SEAT + 32].copy_from_slice(&[2; 32]);
+            format!("Program data: {} {}", b64(event::REQUEST_TAG), b64(&body))
+        };
+        let [unreleased, _] = event_lines(b"");
+        let count = |lines: &[String]| logged(&[&[format!("Program {PROGRAM} invoke [1]")][..], lines].concat(), Value::Null).unreleased.len();
+        assert_eq!(count(&[line(EXPIRED, EXPIRED_UNRELEASED_BY_SEAT), "Log truncated".into()]), 1);
+        // Both there: one missing release, not two.
+        assert_eq!(count(&[line(EXPIRED, EXPIRED_UNRELEASED_BY_SEAT), unreleased]), 1);
+        // Expired for another reason, or not expired: nothing against the seat.
+        assert_eq!(count(&[line(EXPIRED, 1), "Log truncated".into()]), 0);
+        assert_eq!(count(&[line(EXPIRED + 1, EXPIRED_UNRELEASED_BY_SEAT)]), 0);
+    }
+
+    /// A step's compute units are its own call's, with what it called, not the transaction's.
+    #[test]
+    fn each_call_has_its_own_compute_units() {
+        let r = fixture("settle");
+        assert_eq!(r.ixs.iter().map(|i| i.units).collect::<Vec<_>>(), [Some(17_102)]);
+        assert_eq!(r.compute_units, Some(17_252), "with the compute budget instruction beside it");
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let last = read(reopened().last().unwrap(), PROGRAM, &layouts);
+        assert_eq!(last.ixs.iter().map(|i| i.units).collect::<Vec<_>>(), [Some(14_793), Some(13_031), Some(2_033), Some(4_717)]);
+    }
+
     /// An event of another shape is not guessed at, and an answer is kept as it is, whatever its bytes.
     #[test]
     fn malformed_events_are_refused_and_any_answer_is_kept() {
@@ -507,7 +568,11 @@ mod tests {
 
     #[test]
     fn a_transaction_that_only_mentions_the_program_has_no_instruction_of_it() {
-        let r = fixture("no_program_ix");
+        // A transaction of an earlier deployment: it names that program among its accounts, and calls others.
+        const EARLIER: &str = "GV2fcXGfYYjG7nfPVyQz5EHHRdMXstRqwWJTjTEkZjA3";
+        let text = include_str!("../tests/fixtures/no_program_ix.json");
+        assert!(text.contains(EARLIER));
+        let r = read(&serde_json::from_str(text).unwrap(), EARLIER, &serde_json::from_str(LAYOUTS).unwrap());
         assert!(r.ixs.is_empty());
     }
 

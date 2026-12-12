@@ -87,6 +87,7 @@ pub fn state_name(state: u8) -> &'static str {
         rq::NO_ANSWER => "NO_ANSWER",
         rq::EXPIRED => "EXPIRED",
         rq::FAULTED => "FAULTED",
+        rq::SEALED => "SEALED",
         _ => "UNKNOWN",
     }
 }

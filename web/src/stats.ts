@@ -97,7 +97,7 @@ function draw(s: Stats) {
   const late = [
     ageDays >= 1 && !archived ? `The chain was last read ${ageDays === 1 ? "over a day" : `${ageDays} days`} ago: anything newer is missing here.` : "",
     left > 0 ? `${fmt(left)} known ${left === 1 ? "transaction is" : "transactions are"} not read yet: the endpoint did not return ${left === 1 ? "it" : "them"}.` : "",
-    cut > 0 ? `In ${fmt(cut)} ${cut === 1 ? "transaction" : "transactions"} that ended an attempt the node cut the log: a missing release there would not be counted below.` : "",
+    cut > 0 ? `In ${fmt(cut)} ${cut === 1 ? "transaction" : "transactions"} that ended an attempt the node cut the log: a missing release there may not be counted below.` : "",
   ].filter(Boolean);
   $("late").textContent = late.join(" ");
   $("late").hidden = late.length === 0;
