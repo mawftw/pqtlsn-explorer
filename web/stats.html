@@ -36,8 +36,8 @@
       <p class="note">
         In the words of upstream's explorer. A request is committed when the prover seals the server's response
         on-chain, and released when the seat releases the key; anyone may then open the response to its
-        conclusion (fulfilled, unanswered, no answer or faulted), which the request account holds and the ledger
-        does not log, so this page does not tell those apart. "The seat stayed silent" is the program's own
+        conclusion (fulfilled, unanswered, no answer or faulted), which the program logs but this page does not
+        read yet, so it does not tell those apart. "The seat stayed silent" is the program's own
         record (<code>pqtlsn/silent</code>) of a seat that never released. Where the node cut that record short,
         the page says that the reason is not known.
       </p>

@@ -47,6 +47,29 @@ pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
     }
 }
 
+/// Whether the transaction deployed another build at the program's address: the upgradeable loader's
+/// `Upgrade` (tag 3, a u32; the program is its second account), sent directly or through a multisig.
+/// Anyone may extend a program, which is no new build.
+pub fn upgrades(tx: &Value, program: &str) -> bool {
+    let keys = account_keys(tx);
+    let key = |i: &Value| i.as_u64().and_then(|i| keys.get(i as usize)).copied();
+    tx["meta"]["err"].is_null()
+        && instructions(tx).any(|ix| {
+            key(&ix["programIdIndex"]) == Some("BPFLoaderUpgradeab1e11111111111111111111111")
+                && key(&ix["accounts"][1]) == Some(program)
+                && ix["data"].as_str().and_then(|d| bs58::decode(d).into_vec().ok()).is_some_and(|d| d.starts_with(&3u32.to_le_bytes()))
+        })
+}
+
+/// Every instruction of a transaction in the order they ran: each top-level one, then those it called.
+fn instructions(tx: &Value) -> impl Iterator<Item = &Value> {
+    let inner = tx["meta"]["innerInstructions"].as_array();
+    tx["transaction"]["message"]["instructions"].as_array().into_iter().flatten().enumerate().flat_map(move |(n, top)| {
+        let called = inner.into_iter().flatten().filter(move |i| i["index"].as_u64() == Some(n as u64)).flat_map(|i| i["instructions"].as_array().into_iter().flatten());
+        std::iter::once(top).chain(called)
+    })
+}
+
 /// The program's `[silent tag, request (32), seat (32)]` events: `Program data:` lines logged while
 /// the program itself, not one it called or that called it, is running.
 fn silent_events(tx: &Value, program: &str, layouts: &Value) -> Vec<Silent> {
@@ -116,9 +139,7 @@ fn token_changes(tx: &Value, keys: &[&str]) -> Vec<TokenChange> {
 /// The program's instructions in a transaction, top-level and inner (a CPI from another program),
 /// in order, each with its accounts named by the wire crate's list for its tag.
 fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Value) -> Vec<Ix> {
-    let top = tx["transaction"]["message"]["instructions"].as_array().into_iter().flatten();
-    let inner = tx["meta"]["innerInstructions"].as_array().into_iter().flatten().flat_map(|i| i["instructions"].as_array().into_iter().flatten());
-    top.chain(inner)
+    instructions(tx)
         .filter(|ix| ix["programIdIndex"].as_u64().and_then(|i| keys.get(i as usize)) == Some(&program))
         .filter_map(|ix| {
             let data = bs58::decode(ix["data"].as_str()?).into_vec().ok()?;
@@ -281,6 +302,37 @@ mod tests {
         tx["meta"]["logMessages"] = json!([format!("Program {PROGRAM} invoke [1]"), "Log truncated"]);
         let cut = read(&tx, PROGRAM, &layouts);
         assert_eq!((cut.silent.len(), cut.log_cut), (0, true));
+    }
+
+    /// Real transactions of a local validator: an upgrade of upstream's program, and an extension, which
+    /// anyone can send and which must not stop the index.
+    #[test]
+    fn an_upgrade_is_told_from_an_extension_and_a_failed_or_foreign_one() {
+        const LOCAL: &str = "3Z3nepTZo7odvh3ne8jeYszjm4KsSH9f7CcjrxbLAsym";
+        let load = |name: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap() };
+        let up = load("upgrade");
+        assert!(upgrades(&up, LOCAL));
+        assert!(!upgrades(&up, PROGRAM), "another program's upgrade");
+        assert!(!upgrades(&load("extend"), LOCAL));
+        let mut failed = up.clone();
+        failed["meta"]["err"] = json!({});
+        assert!(!upgrades(&failed, LOCAL));
+        // Sent by a multisig: the same instruction, called by another.
+        let mut called = up.clone();
+        let ixs = called["transaction"]["message"]["instructions"].take();
+        called["transaction"]["message"]["instructions"] = json!([{ "programIdIndex": 0, "accounts": [], "data": "" }]);
+        assert!(!upgrades(&called, LOCAL));
+        called["meta"]["innerInstructions"] = json!([{ "index": 0, "instructions": ixs }]);
+        assert!(upgrades(&called, LOCAL));
+    }
+
+    /// What an instruction called comes right after it, before the next top-level one.
+    #[test]
+    fn instructions_are_in_the_order_they_ran() {
+        let ix = |n: u32| json!({ "n": n });
+        let tx = json!({ "transaction": { "message": { "instructions": [ix(0), ix(3), ix(4)] } },
+                         "meta": { "innerInstructions": [{ "index": 2, "instructions": [ix(5)] }, { "index": 0, "instructions": [ix(1), ix(2)] }] } });
+        assert_eq!(instructions(&tx).map(|i| i["n"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]

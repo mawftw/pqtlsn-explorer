@@ -84,7 +84,8 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
 - Account layouts move fast. Since `9846e74` the wire crate (now `sol/wire` in upstream's `sol` workspace)
   reads only the current layouts (`request::is_request`, `PQSLREQD`); retired ones were dropped upstream.
   Pin the commit devnet is built from (`sol/DEVNET.md`), not `main`. A redeploy gets new ids: archive the
-  old deployment's index and page under `web/public/archive/<program>/` before moving on.
+  old one first (`scripts/archive.sh`), then follow `docs/REDEPLOY.md`. The branch `next-layouts` holds the decoder
+  for layouts upstream has written but not deployed.
 - Request state changes are not logged as events. Only seat events (`pqtlsn/seat`, `pqtlsn/silent`) are.
 - Closed request accounts vanish, and `CloseRequest` becomes permissionless after a grace period. The indexer
   must therefore snapshot every account change and must not rely on reading history later.

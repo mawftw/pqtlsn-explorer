@@ -1,7 +1,8 @@
-//! Which build of the program the chain runs. A program can be upgraded at the same address, and then
-//! its accounts and instructions may mean something else; nothing in a transaction says so. The loader
-//! keeps the slot of the last deployment, so it is compared with the one this decoder was made for
-//! (`indexer/deployment.json`, changed by hand when following a redeploy: `docs/REDEPLOY.md`).
+//! Which build of the program ran a transaction. A program can be upgraded at the same address, and then
+//! its accounts and instructions may mean something else; nothing in a call to it says so. But the upgrade
+//! is itself a transaction that names the program, so it is among those we read, in its place: `backfill`
+//! stops there. `indexer/deployment.json` names the deployment this decoder was made for; it is changed by
+//! hand when following a redeploy (`docs/REDEPLOY.md`).
 
 use crate::rpc::{call, Res};
 use base64::Engine;
@@ -10,23 +11,14 @@ use serde_json::{json, Value};
 /// The deployment this decoder was made for.
 pub const DEPLOYMENT: &str = include_str!("../deployment.json");
 
-/// What `backfill` may read with this decoder.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Plan {
-    /// Every transaction: the build is the one expected, or the program is closed.
-    All,
-    /// Only transactions before this slot, where another build was deployed at the same address.
-    Before(u64),
-}
-
-/// `expected` from `deployment.json`, `found` on the chain (`None`: closed).
-pub fn plan(expected: u64, found: Option<u64>) -> Res<Plan> {
-    match found {
-        None => Ok(Plan::All),
-        Some(f) if f == expected => Ok(Plan::All),
-        Some(f) if f > expected => Ok(Plan::Before(f)),
-        Some(f) => Err(format!("the chain's last deployment is at slot {f}, before {expected} in indexer/deployment.json: that file is wrong, or the endpoint is behind")),
+/// Why a transaction at `slot` is not for the decoder of the deployment at slot `ours`: an earlier build
+/// ran it, or it deploys another build (`upgrades`), which runs all that follow. `None`: read it.
+pub fn refusal(ours: u64, slot: u64, upgrades: bool) -> Option<String> {
+    if slot < ours {
+        return Some(format!("a transaction in slot {slot} was run by an earlier build than the one of slot {ours}: read it with that build's decoder"));
     }
+    // The deployment of our own build is in slot `ours`.
+    (upgrades && slot > ours).then(|| format!("another build was deployed in slot {slot}"))
 }
 
 /// The slot of the program's last deployment, read from the upgradeable loader's accounts: the
@@ -74,11 +66,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_upgrade_at_the_same_address_stops_at_its_slot() {
-        assert_eq!(plan(100, Some(100)), Ok(Plan::All));
-        assert_eq!(plan(100, Some(101)), Ok(Plan::Before(101)));
-        assert_eq!(plan(100, None), Ok(Plan::All));
-        assert!(plan(100, Some(99)).is_err());
+    fn only_what_our_build_ran_is_read() {
+        assert_eq!(refusal(100, 100, true), None, "our own deployment");
+        assert_eq!(refusal(100, 101, false), None);
+        assert!(refusal(100, 101, true).is_some());
+        assert!(refusal(100, 99, false).is_some());
     }
 
     /// The two accounts of the devnet deployment, as the endpoint returned them on 2026-12-12.

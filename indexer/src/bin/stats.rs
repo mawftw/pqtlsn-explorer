@@ -29,10 +29,11 @@ r AS (
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN fields END) AS fields,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN json_extract(accounts, '$.mint') END) AS mint,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN seat END) AS asked_seat,
-           MAX(name = 'COMMIT') AS committed,
            MAX(name = 'RELEASE') AS released,
            MAX(name = 'SETTLE') AS settled
     FROM steps GROUP BY request
+    -- Anyone may write or close a buffer for any address: only a creation makes a request.
+    HAVING MAX(name = 'CREATE_REQUEST')
 ),
 -- The last COMMIT's seat. Not SETTLE's: the program takes any account there for a request without one.
 serving AS (
@@ -41,9 +42,16 @@ serving AS (
         FROM steps WHERE name = 'COMMIT')
     WHERE n = 1
 ),
+-- Whether the last attempt was committed: no REOPEN came after its COMMIT.
+attempt AS (
+    SELECT request, name = 'COMMIT' AS committed FROM (
+        SELECT request, name, ROW_NUMBER() OVER (PARTITION BY request ORDER BY slot DESC, tx DESC, pos DESC) AS n
+        FROM steps WHERE name IN ('COMMIT', 'REOPEN'))
+    WHERE n = 1
+),
 -- Outcomes in upstream's words (its explorer's `stateWords`). A released request is opened later to
--- its conclusion (fulfilled, unanswered, no answer, faulted), which only the request account holds:
--- the ledger does not log it, so it is not told apart here.
+-- its conclusion (fulfilled, unanswered, no answer, faulted). The program logs it (`pqtlsn/request`); this
+-- index does not read that event yet (PLAN.md 4.1), so it is not told apart here.
 -- A seat is silent only where the program says so: its `pqtlsn/silent` event, logged at settlement
 -- for a committed request the seat never released. A request settled before any commit expired
 -- without a release, and is not the seat's fault. An event of an earlier attempt is not the request's
@@ -53,10 +61,10 @@ quiet AS (SELECT DISTINCT s.tx, s.request FROM silent s)
 SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat,
        CASE WHEN NOT settled THEN 'not settled yet'
             WHEN released THEN 'released: the seat released the key'
-            WHEN (r.settle_tx, r.request) IN (SELECT tx, request FROM quiet) THEN 'expired: the seat stayed silent'
+            WHEN committed AND (r.settle_tx, r.request) IN (SELECT tx, request FROM quiet) THEN 'expired: the seat stayed silent'
             WHEN committed AND (SELECT log_cut FROM tx WHERE id = r.settle_tx) THEN 'expired: reason not known (log cut)'
             ELSE 'expired without a release' END AS outcome
-FROM r LEFT JOIN serving USING (request)
+FROM r LEFT JOIN serving USING (request) LEFT JOIN attempt USING (request)
 ";
 
 const SUMMARY: &str = "
@@ -153,21 +161,24 @@ GROUP BY 1, 2 ORDER BY 1, 2
 
 /// A settlement's token accounts by role; an account that fills two roles in one settlement (a
 /// requester that is its own prover) cannot be split, and is left out. What the escrow still held of
-/// a prover's bond is what earlier COMMITs put in, less what earlier REOPENs gave back; the prover's
-/// payment is that bond first, and the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
+/// a prover's bond is what earlier steps put in (CLAIM, or COMMIT since upstream's `Reopen`), less what earlier ones paid
+/// out (a settlement that only ends a lapsed claim, or a REOPEN, returns the bond alone); the prover's payment is that bond first, and
+/// the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
 ///
 /// Anyone may settle, and the program checks a role's token account only when it pays it. So a
 /// settlement counts only in the mint it names (which the program does check), only if none of its
 /// role accounts lost tokens, and only if they gained exactly what its escrow paid out: tokens moved
 /// into a named account beside the settlement are not fees.
 const FEES: &str = "
-WITH s AS (SELECT ix.tx, ix.request, slot, accounts, json_extract(accounts, '$.escrow') AS escrow, json_extract(accounts, '$.mint') AS mint
+WITH s AS (SELECT ix.tx, ix.request, slot, accounts, json_extract(accounts, '$.escrow') AS escrow, json_extract(accounts, '$.mint') AS mint,
+                  json_extract(accounts, '$.prover_token') AS account
            FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'SETTLE'),
-moves AS (SELECT DISTINCT i.request, i.tx, t.slot FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name IN ('COMMIT', 'REOPEN', 'SETTLE')),
-held AS (SELECT s.tx, SUM(c.delta) AS bond
+moves AS (SELECT DISTINCT i.request, i.tx, t.slot FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name IN ('CLAIM', 'COMMIT', 'REOPEN', 'SETTLE')),
+-- One transaction may settle several requests: each bond goes with its own prover's account.
+held AS (SELECT s.tx, s.account, SUM(c.delta) AS bond
          FROM s JOIN moves m ON m.request = s.request AND (m.slot, m.tx) < (s.slot, s.tx)
          JOIN token_change c ON c.tx = m.tx AND c.account = s.escrow AND c.mint = s.mint
-         GROUP BY s.tx),
+         GROUP BY s.tx, s.account),
 r AS (SELECT tx, mint, 'prover' AS role, json_extract(accounts, '$.prover_token') AS account FROM s
       UNION SELECT tx, mint, 'seat owner', json_extract(accounts, '$.seat_owner_token') FROM s
       UNION SELECT tx, mint, 'builder', json_extract(accounts, '$.builder_token') FROM s
@@ -181,7 +192,7 @@ single AS (SELECT * FROM r WHERE tx IN (SELECT tx FROM sound)
            AND (tx, account) IN (SELECT tx, account FROM r GROUP BY 1, 2 HAVING COUNT(*) = 1)),
 paid AS (SELECT role, mint, c.decimals, c.delta,
                 CASE WHEN role = 'prover' THEN MIN(c.delta, MAX(0, COALESCE(held.bond, 0))) ELSE 0 END AS bond
-         FROM single JOIN token_change c USING (tx, mint, account) LEFT JOIN held USING (tx))
+         FROM single JOIN token_change c USING (tx, mint, account) LEFT JOIN held USING (tx, account))
 SELECT role, mint, decimals, COUNT(*) AS settlements, SUM(delta - bond) AS amount
 FROM paid WHERE delta > bond GROUP BY role, mint
 UNION ALL
@@ -576,7 +587,7 @@ mod tests {
     #[test]
     fn a_settlement_whose_log_was_cut_is_not_called_faultless() {
         let mut db = db::open(":memory:").unwrap();
-        for (n, (name, request, log_cut)) in [("COMMIT", "A", false), ("SETTLE", "A", true), ("CREATE_REQUEST", "B", false), ("SETTLE", "B", true), ("CREATE_REQUEST", "C", true)].iter().enumerate() {
+        for (n, (name, request, log_cut)) in [("CREATE_REQUEST", "A", false), ("COMMIT", "A", false), ("SETTLE", "A", true), ("CREATE_REQUEST", "B", false), ("SETTLE", "B", true), ("CREATE_REQUEST", "C", true)].iter().enumerate() {
             let t = Tx { signature: &format!("c{n}"), program: "prog", slot: n as u64, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: *log_cut };
             let ix = Ix { name: name.to_string(), tag: 0, accounts: [("request".to_string(), json!(request)), ("seat".to_string(), json!("S"))].into_iter().collect(), fields: None };
             add_tx(&mut db, &t, &[ix], &[], &[]).unwrap();
@@ -587,6 +598,55 @@ mod tests {
         // Nothing was committed for B: no seat could be silent, whatever the log held.
         assert_eq!(outcome("B"), json!("expired without a release"));
         assert_eq!(summary["cut_logs"], json!(2));
+    }
+
+    /// The program takes a WRITE or a CLOSE_BUFFER for any address, so anyone can name a request that never
+    /// was: it must not show as an open one.
+    #[test]
+    fn a_buffer_for_an_address_is_not_a_request() {
+        let mut db = db::open(":memory:").unwrap();
+        tx(&mut db, 1, true, "rq", "CREATE_REQUEST", &[("request", "A"), ("seat", "S")], &[]);
+        tx(&mut db, 2, true, "evil", "WRITE", &[("submitter", "evil"), ("request", "Fake")], &[]);
+        tx(&mut db, 3, true, "evil", "CLOSE_BUFFER", &[("submitter", "evil"), ("request", "Fake")], &[]);
+        let (summary, s) = compute(&db).unwrap();
+        assert_eq!(summary["requests"], json!(1));
+        assert_eq!(section(&s, "requests").iter().map(|r| r["request"].clone()).collect::<Vec<_>>(), [json!("A")]);
+    }
+
+    /// Anyone may settle two requests in one transaction: each prover's own bond is told from its own fee.
+    #[test]
+    fn settlements_in_one_transaction_keep_their_own_bonds() {
+        let mut db = db::open(":memory:").unwrap();
+        for (n, r, bond) in [(1, "A", 4), (2, "B", 0)] {
+            let (e, p) = (format!("E-{r}"), format!("P-{r}"));
+            tx(&mut db, n, true, "rq", "CREATE_REQUEST", &[("request", r)], &[(&e, 20)]);
+            tx(&mut db, n + 2, true, "pv", "COMMIT", &[("request", r)], &[(&e, bond), (&p, -bond)]);
+        }
+        let settle = |r: &str| Ix {
+            name: "SETTLE".into(), tag: 12, fields: None,
+            accounts: [("request", r.to_string()), ("escrow", format!("E-{r}")), ("prover_token", format!("P-{r}")), ("mint", MINT.into())].into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect(),
+        };
+        let moved: Vec<TokenChange> = [("E-A", -24), ("P-A", 24), ("E-B", -20), ("P-B", 20)].iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
+        let t = Tx { signature: "both", program: "prog", slot: 9, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false };
+        add_tx(&mut db, &t, &[settle("A"), settle("B")], &moved, &[]).unwrap();
+        let (_, s) = compute(&db).unwrap();
+        let amount = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
+        assert_eq!((amount("prover"), amount("prover's bond, returned")), (Some(json!(40)), Some(json!(4))));
+    }
+
+    /// A request whose last seat was silent may be opened again and settled in one transaction: the silence
+    /// is that seat's, but the request ended open, with nothing committed.
+    #[test]
+    fn a_reopen_and_a_settlement_in_one_transaction_are_told_apart() {
+        let mut db = db::open(":memory:").unwrap();
+        tx(&mut db, 1, true, "rq", "CREATE_REQUEST", &[("request", "A"), ("seat", "S")], &[]);
+        tx(&mut db, 2, true, "pv", "COMMIT", &[("request", "A"), ("seat", "S"), ("submitter", "pv")], &[]);
+        let ix = |name: &str| Ix { name: name.into(), tag: 0, fields: None, accounts: [("request".to_string(), json!("A"))].into_iter().collect() };
+        let t = Tx { signature: "end", program: "prog", slot: 3, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false };
+        add_tx(&mut db, &t, &[ix("REOPEN"), ix("SETTLE")], &[], &[Silent { request: "A".into(), seat: "S".into() }]).unwrap();
+        let (_, s) = compute(&db).unwrap();
+        assert_eq!(section(&s, "requests")[0]["outcome"], json!("expired without a release"));
+        assert_eq!((section(&s, "seats")[0]["sealed"].clone(), section(&s, "seats")[0]["released"].clone()), (json!(1), json!(0)));
     }
 
     /// Seats grouped by the owner that created them: a seat with no answered request still counts as

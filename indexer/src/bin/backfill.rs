@@ -10,12 +10,12 @@
 //! what is new. Instruction names and account lists come from `layouts.json`, generated from the
 //! wire crate (`scripts/gen-layouts.sh`).
 //!
-//! For the program `indexer/deployment.json` names, it asks the chain whether it still runs the
-//! build this decoder was made for. If another was deployed at the same address, it reads what the old
-//! one did and stops with an error: `docs/REDEPLOY.md`.
+//! For the program `indexer/deployment.json` names, it reads only what the build this decoder was made
+//! for ran: at the transaction that deploys another at the same address it stops with an error, having
+//! kept all before it (`docs/REDEPLOY.md`).
 
 use pqtlsn_explorer_indexer::db::{self, Tx};
-use pqtlsn_explorer_indexer::deploy::{self, Plan};
+use pqtlsn_explorer_indexer::deploy;
 use pqtlsn_explorer_indexer::ledger::{self, LAYOUTS};
 use pqtlsn_explorer_indexer::rpc::{call, Res};
 use serde_json::{json, Value};
@@ -37,7 +37,20 @@ fn run() -> Res<()> {
     let rpc = arg("--rpc").unwrap_or_else(|| "http://127.0.0.1:18899".into());
     let path = arg("--db").unwrap_or_else(|| "index.db".into());
     let layouts: Value = serde_json::from_str(LAYOUTS).map_err(|e| e.to_string())?;
+    // The slot our build was deployed in. Another program (a local validator's) has no expected deployment.
+    let deployment: Value = serde_json::from_str(deploy::DEPLOYMENT).map_err(|e| e.to_string())?;
+    let ours = if deployment["program"] == json!(program) {
+        if deployment["rev"] != layouts["rev"] {
+            return Err(format!("this decoder is for upstream's {}, the deployment in indexer/deployment.json runs {}", layouts["rev"], deployment["rev"]));
+        }
+        Some(deployment["deploy_slot"].as_u64().ok_or("indexer/deployment.json: no deploy_slot")?)
+    } else {
+        None
+    };
     let mut db = db::open(&path)?;
+    if let Some(slot) = ours {
+        db::set_build(&db, slot, layouts["rev"].as_str().ok_or("layouts.json: no rev")?)?;
+    }
 
     // A CreateRequest kept before its terms were decoded: read its transaction again, once.
     let missing = db::missing_fields(&db)?;
@@ -75,7 +88,7 @@ fn run() -> Res<()> {
     }
     let mut n_missed = 0;
     for sig in &missed {
-        n_missed += usize::from(!read_into(&mut db, &rpc, &program, &layouts, sig)?);
+        n_missed += usize::from(!read_into(&mut db, &rpc, &program, &layouts, ours, sig)?);
     }
 
     // Signatures come newest first, a page of up to 1000 at a time; stop at the first page that
@@ -108,35 +121,16 @@ fn run() -> Res<()> {
         before = sigs.last().and_then(|s| s["signature"].as_str()).map(String::from);
     }
     sigs.reverse();
-    // Asked after the list, so that no listed transaction can be newer than the answer.
-    let deployment: Value = serde_json::from_str(deploy::DEPLOYMENT).map_err(|e| e.to_string())?;
-    // Another program (a local validator's) has no expected deployment.
-    let plan = if deployment["program"] == json!(program) {
-        let expected = deployment["deploy_slot"].as_u64().ok_or("indexer/deployment.json: no deploy_slot")?;
-        let plan = deploy::plan(expected, deploy::deploy_slot(&rpc, &program)?)?;
-        Some((expected, plan))
-    } else {
-        None
-    };
-    if let Some((slot, _)) = &plan {
-        db::set_build(&db, *slot, layouts["rev"].as_str().ok_or("layouts.json: no rev")?)?;
-    }
-    if let Some((_, Plan::Before(slot))) = plan {
-        sigs.retain(|s| s["slot"].as_u64().is_some_and(|at| at < slot));
-    }
     eprintln!("{} transactions to read", sigs.len());
 
     let mut n_tx = 0;
     for s in &sigs {
         let sig = s["signature"].as_str().ok_or("signature without signature")?;
-        if read_into(&mut db, &rpc, &program, &layouts, sig)? {
+        if read_into(&mut db, &rpc, &program, &layouts, ours, sig)? {
             n_tx += 1;
         } else {
             n_missed += 1;
         }
-    }
-    if let Some((_, Plan::Before(slot))) = plan {
-        return Err(format!("another build was deployed at {program} in slot {slot}: {n_tx} transactions before it read, nothing after it. Follow docs/REDEPLOY.md"));
     }
     db::set_last_read(&db, listed_at)?;
     let n_pending = db::pending(&db)?.len();
@@ -145,16 +139,24 @@ fn run() -> Res<()> {
 }
 
 /// Read one transaction into the index. A finalized signature the endpoint does not return (yet)
-/// is kept in `pending` and read again on the next run: `false`.
-fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &Value, sig: &str) -> Res<bool> {
+/// is kept in `pending` and read again on the next run: `false`. One that is not for this decoder is
+/// an error, and is not kept, so the next run stops there too (`ours`: the slot of our deployment).
+fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &Value, ours: Option<u64>, sig: &str) -> Res<bool> {
     let tx = call(rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
     std::thread::sleep(PAUSE);
     if tx.is_null() {
+        // It may be the upgrade itself: go past it only while the chain still runs our build.
+        if ours.is_some() && deploy::deploy_slot(rpc, program)? != ours {
+            return Err(format!("{sig}: not returned by the endpoint, and {program} was deployed again, extended or closed since: run again later"));
+        }
         eprintln!("{sig}: not returned by the endpoint; read again next run");
         db::add_pending(db, sig)?;
         return Ok(false);
     }
     let r = ledger::read(&tx, program, layouts);
+    if let Some(why) = ours.and_then(|ours| deploy::refusal(ours, r.slot, ledger::upgrades(&tx, program))) {
+        return Err(format!("{program}: {why} ({sig}); everything before it is kept. Follow docs/REDEPLOY.md"));
+    }
     let t = Tx {
         signature: sig,
         program,
