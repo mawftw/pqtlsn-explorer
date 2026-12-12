@@ -92,7 +92,8 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
 - Upstream's explorer reads history from transactions on demand within a small RPC budget and keeps nothing.
   Its docs list as missing: request state-change events, an index before `CloseRequest`, a map from a seat's
   key to its operator, and a measured cost model for provers.
-- We have proposed upstream that request state transitions be logged as `sol_log_data` events. No answer yet.
+- Request events: upstream's `main` since 0e45890 logs `pqtlsn/request` when a request concludes and when it
+  settles. Not on devnet yet (2026-12-12), where the facts above still hold.
 
 ## Planned stack
 

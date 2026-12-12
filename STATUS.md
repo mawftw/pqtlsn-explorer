@@ -315,7 +315,9 @@ Tried on a copy with each of these added: all reported. The rule is in CLAUDE.md
 
 ## Plan phase 2: the CloudFront delay, 2026-12-12
 
-**Ready, not sent: it waits for decision D1.** The fix is one local commit on top of upstream f088620, in the
+**Works, not sent.** Upstream's `main` moved while we measured (below): it does not compile now, and our commit
+conflicts with it in all three files, though the delay is still in its code. When `main` is green again: adapt the
+commit, test and measure again, run `cargo fmt` and `clippy`, show the maintainer, and then decision D1. The fix is one local commit on top of upstream f088620, in the
 gitignored clone `reference/pqtlsn-fix` (branch `probe-first-byte`, pushing disabled); the pull request's text and
 diff are in the gitignored `notes/`. A new `Timing::server_hello` bounds the wait for a server's first byte after
 the ClientHello: 3 s while `choose_group` searches, 20 s in a session as before.
@@ -330,14 +332,21 @@ the ClientHello: 3 s while `choose_group` searches, 20 s in a session as before.
 - Not run: `cargo fmt` and `clippy`, which upstream's CI requires. Neither is installed for this toolchain.
 - The cost: a server that takes over 3 s to begin its answer is passed over for that group.
 
-Upstream on 2026-12-12: no commit since f088620, the same devnet deployment, no answer on issue 1.
+**Upstream, 0e45890 (2026-12-12 04:52 UTC):** 272 files, committed as "not compiling", CI red. For us:
+
+- Its message says devnet must be redeployed and waits for the owner. The request magic becomes `PQSLREQF`, with a
+  longer head. So plan step 1.4, the redeploy drill, is now the urgent one.
+- The program will log a `pqtlsn/request` event when a request concludes and when it settles (state, code, seat,
+  submitter, slot, first value). That is most of what plan step 4.1 wanted to work out, for requests after the
+  redeploy; older ones still need it. Read from the code, not run.
+- `sol/DEVNET.md` is unchanged: the deployment we read is still the current one. No answer on issue 1.
 
 ## Next
 
 The full plan, in order and with what "done" means for each step, is in [`PLAN.md`](PLAN.md).
 Done so far: 1.1, 1.2, 1.5's fees table, and 1.3 (its seven-day check runs to 2026-12-19). A job on the
 maintainer's laptop starts the workflow at login and every six hours while it is on; remove it once GitHub's
-schedule works or a host does it. Phase 2 is ready and waits for D1. Next after it: 1.4. Below are the details the plan refers to.
+schedule works or a host does it. Phase 2 waits for upstream's `main` to compile. Next: 1.4. Below are the details the plan refers to.
 
 0. Check that a scheduled run of the workflow lands. As of 2026-12-12 02:30 UTC none ever has (19 hours,
    two cron expressions, disabled and re-enabled at 01:13); manual runs all succeed. Nothing on our side
