@@ -341,12 +341,31 @@ the ClientHello: 3 s while `choose_group` searches, 20 s in a session as before.
   redeploy; older ones still need it. Read from the code, not run.
 - `sol/DEVNET.md` is unchanged: the deployment we read is still the current one. No answer on issue 1.
 
+## 2026-12-12, plan step 1.4: ready for the redeploy
+
+- On `main` and published: `backfill` stops when another build is deployed at the same program id; each seat's record
+  counts attempts, not requests; a settlement whose log was cut is marked; `scripts/archive.sh`; the steps in
+  [`docs/REDEPLOY.md`](docs/REDEPLOY.md), which also says what was rehearsed and what was not.
+- On the branch `next-layouts`, not to be merged before the redeploy: the decoder for upstream's `0e45890`. Checked
+  on the transactions of upstream's own program, run by its own test (a silent seat, a `Reopen`, a second seat that
+  answers): both seats, the outcomes and every amount agree. The plan asked for a local validator with a real
+  prover and seat; that waits for an upstream commit that compiles.
+- When upstream's `main` moves again before the redeploy, the branch follows it.
+- Codex reviewed both. Fixed, each with a test: the upgrade check could be passed by two upgrades between runs or by
+  an endpoint that lagged (it now stops at the upgrade's own transaction); anyone could make a request appear by
+  writing a buffer for any address; two settlements in one transaction counted a bond twice; the workflow could cache an
+  unchecked index. No published number was affected.
+- Left, known: a lapsed claim's `SETTLE` counts as a settlement and a reused address merges two requests (both 1.5);
+  the fees table trusts that the parties of a settlement send each other nothing else in that transaction; a
+  transaction read late sorts after those of its own slot.
+
 ## Next
 
 The full plan, in order and with what "done" means for each step, is in [`PLAN.md`](PLAN.md).
 Done so far: 1.1, 1.2, 1.5's fees table, and 1.3 (its seven-day check runs to 2026-12-19). A job on the
 maintainer's laptop starts the workflow at login and every six hours while it is on; remove it once GitHub's
-schedule works or a host does it. Phase 2 waits for upstream's `main` to compile. Next: 1.4. Below are the details the plan refers to.
+schedule works or a host does it. Phase 2 waits for upstream's `main` to compile. 1.4 is done but for its
+run with a real prover. Next: the rest of 1.5, then 1.6 and 1.7. Below are the details the plan refers to.
 
 0. Check that a scheduled run of the workflow lands. As of 2026-12-12 02:30 UTC none ever has (19 hours,
    two cron expressions, disabled and re-enabled at 01:13); manual runs all succeed. Nothing on our side

@@ -1,0 +1,84 @@
+{
+ "blockTime": 1797055518,
+ "meta": {
+  "computeUnitsConsumed": 2370,
+  "costUnits": 4371,
+  "err": null,
+  "fee": 5000,
+  "innerInstructions": [],
+  "loadedAddresses": {
+   "readonly": [],
+   "writable": []
+  },
+  "logMessages": [
+   "Program BPFLoaderUpgradeab1e11111111111111111111111 invoke [1]",
+   "Upgraded program 3Z3nepTZo7odvh3ne8jeYszjm4KsSH9f7CcjrxbLAsym",
+   "Program BPFLoaderUpgradeab1e11111111111111111111111 success"
+  ],
+  "postBalances": [
+   98900427760,
+   1141440,
+   0,
+   1096930800,
+   1,
+   1169280,
+   1009200
+  ],
+  "postTokenBalances": [],
+  "preBalances": [
+   97874772360,
+   1141440,
+   1025660400,
+   1096930800,
+   1,
+   1169280,
+   1009200
+  ],
+  "preTokenBalances": [],
+  "rewards": [],
+  "status": {
+   "Ok": null
+  }
+ },
+ "slot": 95,
+ "transaction": {
+  "message": {
+   "accountKeys": [
+    "GbuN4poXy8EKjGTJE7ABRq7SR1cQpg79Rp1bnqV6cg2C",
+    "3Z3nepTZo7odvh3ne8jeYszjm4KsSH9f7CcjrxbLAsym",
+    "7ZJQQjVXdWnfUqAWvG5ba2SoEdQ2gTHHf1iUFAwEA4Br",
+    "F7N36m4UPMq8PYRQCfb5tx9RzWXGJDZmUpa7qEUJA9gZ",
+    "BPFLoaderUpgradeab1e11111111111111111111111",
+    "SysvarC1ock11111111111111111111111111111111",
+    "SysvarRent111111111111111111111111111111111"
+   ],
+   "header": {
+    "numReadonlySignedAccounts": 0,
+    "numReadonlyUnsignedAccounts": 3,
+    "numRequiredSignatures": 1
+   },
+   "instructions": [
+    {
+     "accounts": [
+      3,
+      1,
+      2,
+      0,
+      6,
+      5,
+      0
+     ],
+     "data": "5Sxr3",
+     "programIdIndex": 4,
+     "stackHeight": 1
+    }
+   ],
+   "recentBlockhash": "9SgKp7jX2EB9CdcQJMjx9439Adc1YvCoitGzJM4e6Lp1"
+  },
+  "signatures": [
+   "3aWVhctAsUrs64Jw1LwNjDjBbDHeTVREjyf2miyTBXGKMVLcWyfhUgnmP6MQnczJM3Nk2BZXA9SMBgHpAZKiJKVr"
+  ]
+ },
+ "transactionIndex": 1,
+ "version": "legacy"
+}
