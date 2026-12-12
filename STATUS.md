@@ -2,6 +2,17 @@
 
 _Last updated: 2026-12-12_
 
+## Now: devnet was redeployed twice on 2026-12-12
+
+Newer than everything below. `GV2f…` (from `9846e74`), the program our page shows, was closed at 16:36 UTC. `4K4rD8YT…`
+(from `16cd32e`) followed and was closed at about 21:00; `aQTLjz5u…` (from `1b44a7f`) runs since 21:01. Our workflow
+stopped by itself, so the page stays as it was read at 16:04 UTC: 169 of that program's 170 transactions, all but the last.
+
+1. Archive `GV2f…` with `scripts/archive.sh`, before the pin changes (`docs/REDEPLOY.md`).
+2. Follow the newest program once upstream settles. Both new builds have the account magics the branch `next-layouts`
+   reads (`0e45890`), but the wire crate changed since: move the pin there and see what no longer compiles.
+3. Upstream logs request events (`pqtlsn/request`) in these builds' source. Our index does not read them on `main` yet.
+
 ## Where we are
 
 - Researched dregg and pqtlsn; read upstream `docs/BUILDING.md`, `DESIGN.md`, `LAYOUTS.md`, `FEEDS.md`.

@@ -94,7 +94,7 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
   Its docs list as missing: request state-change events, an index before `CloseRequest`, a map from a seat's
   key to its operator, and a measured cost model for provers.
 - Request events: upstream's `main` since 0e45890 logs `pqtlsn/request` when a request concludes and when it
-  settles. Not on devnet yet (2026-12-12), where the facts above still hold.
+  settles. The builds devnet got on 2026-12-12 (`16cd32e`, then `1b44a7f`) come after it.
 
 ## Planned stack
 
