@@ -2,16 +2,25 @@
 
 _Last updated: 2026-12-12_
 
-## Now: devnet was redeployed twice on 2026-12-12
+## Now: following `aQTLjz5u…`
 
-Newer than everything below. `GV2f…` (from `9846e74`), the program our page shows, was closed at 16:36 UTC. `4K4rD8YT…`
-(from `16cd32e`) followed and was closed at about 21:00; `aQTLjz5u…` (from `1b44a7f`) runs since 21:01. Our workflow
-stopped by itself, so the page stays as it was read at 16:04 UTC: 169 of that program's 170 transactions, all but the last.
+Newer than everything below. Devnet was redeployed twice on 2026-12-12; the program that runs since 21:01 UTC is
+`aQTLjz5u…`, built from `1b44a7f` (upstream's `sol/DEVNET.md`, and the chain's deploy slot 532390894). `GV2f…` and
+`4K4rD8YT…` are closed and not archived (decided 2026-12-12); `scripts/archive.sh` is gone, the page of `6XuB9…` stays.
 
-1. Archive `GV2f…` with `scripts/archive.sh`, before the pin changes (`docs/REDEPLOY.md`).
-2. Follow the newest program once upstream settles. Both new builds have the account magics the branch `next-layouts`
-   reads (`0e45890`), but the wire crate changed since: move the pin there and see what no longer compiles.
-3. Upstream logs request events (`pqtlsn/request`) in these builds' source. Our index does not read them on `main` yet.
+- The branch `next-layouts` is merged and the pin is `1b44a7f`. `CreateRequest` lost its shape byte and gained `answer`,
+  `suite` and `recipient`. The request's magic is `PQSLREQF` at `0e45890` too, with another layout: the magic does not
+  tell these builds apart, the pin must.
+- Upstream renamed the event `pqtlsn/silent` to `pqtlsn/unreleased`, and so did we, in the index (table `unreleased`),
+  `stats.json` and the page. With the old name two tests fail; without them every such seat would have shown no fault.
+- Read locally on 2026-12-12 at 22:41 UTC: 201 transactions, 32 requests (25 released, 7 expired uncommitted), 8 seats.
+  Seat `45ZZ5UEY…` did not release twice; both requests were reopened and another seat answered.
+- Compared with upstream's explorer the same evening: requests `ELdVQyhV…` (reopened), `hMaJVDnZ…` (pool), `Hqk3UQLk…`
+  and `9j1ENHH8…` (expired) have the same seat, fees, outcome and settling transaction there. Its page of seat
+  `45ZZ5UEY…` says "0 missing releases logged against it", for it does not look at a `Reopen`; its page of the request
+  names the event, as we do.
+- Twenty instructions show as `tag 37` to `tag 45`: an attested seat's registration, which upstream's generated list of
+  tags does not name. `pqtlsn/request` events are still not read (PLAN.md 4.1).
 
 ## Where we are
 

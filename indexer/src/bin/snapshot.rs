@@ -6,7 +6,7 @@
 //! response buffer, a layout this build does not know) is only counted.
 
 use pqtlsn_explorer_indexer::rpc::{b58, program_accounts, Res};
-use pqtlsn_explorer_indexer::{decode_request, decode_seat, mode_name, state_name, Seat};
+use pqtlsn_explorer_indexer::{decode_request, decode_seat, mode_name, state_name};
 
 fn main() {
     if let Err(e) = run() {
@@ -41,12 +41,7 @@ fn run() -> Res<()> {
     let seats: Vec<_> = accounts.iter().filter_map(|a| decode_seat(&a.data).map(|s| (a, s))).collect();
     println!("seats: {}", seats.len());
     for (a, s) in &seats {
-        match s {
-            Seat::Open { owner, epoch, expiry } => {
-                println!("  {}  owner {}  epoch {epoch}  expiry slot {expiry}", a.address, b58(owner))
-            }
-            Seat::Closed { owner } => println!("  {}  closed, owner {}", a.address, b58(owner)),
-        }
+        println!("  {}  owner {}  epoch {}  expiry slot {}", a.address, b58(&s.owner), s.epoch, s.expiry);
     }
     println!("other accounts: {}", accounts.len() - requests.len() - seats.len());
     Ok(())

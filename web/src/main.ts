@@ -160,7 +160,7 @@ function render() {
   $("slot").textContent = lastSlot ? String(lastSlot) : "…";
   const all = [...rows.values()];
   const reqs = all.filter((r) => r.desc.kind === "request").sort((a, b) => Number(b.desc.created_slot) - Number(a.desc.created_slot));
-  const seats = all.filter((r) => r.desc.kind === "seat" || r.desc.kind === "seat_closed");
+  const seats = all.filter((r) => r.desc.kind === "seat");
 
   $("n-open").textContent = String(reqs.filter((r) => !r.closed && !r.desc.settled).length);
   $("n-fulfilled").textContent = String(reqs.filter((r) => r.desc.state === "FULFILLED").length);
@@ -196,17 +196,11 @@ function render() {
   for (const r of seats) {
     const d = r.desc;
     const tr = sb.insertRow();
-    if (r.closed || d.kind === "seat_closed") tr.classList.add("closed");
+    if (r.closed) tr.classList.add("closed");
     if (fresh(r)) tr.classList.add("flash");
     cell(tr, short(r.address), "addr", r.address);
     cell(tr, short(d.owner), "addr", String(d.owner));
-    if (d.kind === "seat_closed") {
-      cell(tr, "closed", "muted");
-      cell(tr, "—");
-      cell(tr, "—");
-      continue;
-    }
-    cell(tr, "active");
+    cell(tr, r.closed ? "closed" : "active", r.closed ? "muted" : "");
     cell(tr, String(d.epoch), "mono");
     cell(tr, String(d.expiry), "mono muted");
   }

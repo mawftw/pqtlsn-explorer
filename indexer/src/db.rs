@@ -62,8 +62,8 @@ CREATE TABLE IF NOT EXISTS raw (
     lamports INTEGER NOT NULL,
     data     BLOB NOT NULL
 );
--- The program's own `pqtlsn/silent` events: the seat a request was committed to never released.
-CREATE TABLE IF NOT EXISTS silent (
+-- The program's own `pqtlsn/unreleased` events: the seat that did not release a request committed to it.
+CREATE TABLE IF NOT EXISTS unreleased (
     tx      INTEGER NOT NULL,
     request TEXT NOT NULL,
     seat    TEXT NOT NULL,
@@ -162,8 +162,8 @@ pub struct Ix {
     pub fields: Option<serde_json::Value>,
 }
 
-/// A seat the program logged as silent: committed for the request, never released.
-pub struct Silent {
+/// A seat the program logged as not having released the request committed to it.
+pub struct Unreleased {
     pub request: String,
     pub seat: String,
 }
@@ -176,7 +176,7 @@ pub struct TokenChange {
 }
 
 /// One transaction with its program instructions and token balance changes, all or nothing.
-pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], silent: &[Silent]) -> Res<()> {
+pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], unreleased: &[Unreleased]) -> Res<()> {
     let s = db.transaction().map_err(|e| e.to_string())?;
     s.execute(
         "INSERT INTO tx (signature, program, slot, block_time, ok, payer, fee, compute_units, payer_delta, log_cut)
@@ -201,20 +201,20 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], s
         )
         .map_err(|e| e.to_string())?;
     }
-    add_silent(&s, id, silent)?;
+    add_unreleased(&s, id, unreleased)?;
     s.commit().map_err(|e| e.to_string())
 }
 
-fn add_silent(db: &Connection, tx: i64, silent: &[Silent]) -> Res<()> {
-    for e in silent {
-        db.execute("INSERT OR IGNORE INTO silent (tx, request, seat) VALUES (?1, ?2, ?3)", params![tx, e.request, e.seat])
+fn add_unreleased(db: &Connection, tx: i64, unreleased: &[Unreleased]) -> Res<()> {
+    for e in unreleased {
+        db.execute("INSERT OR IGNORE INTO unreleased (tx, request, seat) VALUES (?1, ?2, ?3)", params![tx, e.request, e.seat])
             .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
-/// An index made before `silent` (`user_version` 0) or `tx.log_cut` (1) existed: its settlements, to
-/// read again once for their logs. Empty once `silent_read` has run.
+/// An index made before `unreleased` (`user_version` 0) or `tx.log_cut` (1) existed: its settlements, to
+/// read again once for their logs. Empty once `unreleased_read` has run.
 pub fn settles_to_reread(db: &Connection) -> Res<Vec<(i64, String)>> {
     let v: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     if v >= 2 {
@@ -228,13 +228,13 @@ pub fn settles_to_reread(db: &Connection) -> Res<Vec<(i64, String)>> {
 }
 
 /// The events of a transaction read again, and whether its log was cut.
-pub fn set_silent(db: &Connection, tx: i64, silent: &[Silent], log_cut: bool) -> Res<()> {
+pub fn set_unreleased(db: &Connection, tx: i64, unreleased: &[Unreleased], log_cut: bool) -> Res<()> {
     db.execute("UPDATE tx SET log_cut = ?2 WHERE id = ?1", params![tx, log_cut]).map_err(|e| e.to_string())?;
-    add_silent(db, tx, silent)
+    add_unreleased(db, tx, unreleased)
 }
 
 /// Every settlement has been read for its events: new ones are read with them.
-pub fn silent_read(db: &Connection) -> Res<()> {
+pub fn unreleased_read(db: &Connection) -> Res<()> {
     db.execute_batch("PRAGMA user_version = 2").map_err(|e| e.to_string())
 }
 
@@ -307,8 +307,8 @@ mod tests {
         let db = open(path).unwrap();
         let again = settles_to_reread(&db).unwrap();
         assert_eq!(again.len(), 2);
-        set_silent(&db, again[1].0, &[], true).unwrap();
-        silent_read(&db).unwrap();
+        set_unreleased(&db, again[1].0, &[], true).unwrap();
+        unreleased_read(&db).unwrap();
         assert!(settles_to_reread(&db).unwrap().is_empty());
         let cut: Vec<String> = db.prepare("SELECT signature FROM tx WHERE log_cut").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
         assert_eq!(cut, ["S2"]);

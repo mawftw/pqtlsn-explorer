@@ -65,7 +65,7 @@ fn run() -> Res<()> {
         }
     }
 
-    // An index made before the program's silent events were kept: read its settlements again, once.
+    // An index made before the program's `pqtlsn/unreleased` events were kept: read its settlements again, once.
     let settles = db::settles_to_reread(&db)?;
     if !settles.is_empty() {
         eprintln!("{} settlements to read again for their logs", settles.len());
@@ -77,9 +77,9 @@ fn run() -> Res<()> {
             return Err(format!("{sig}: not returned by the endpoint; run again to finish reading the settlements' logs"));
         }
         let r = ledger::read(&tx, &program, &layouts);
-        db::set_silent(&db, *id, &r.silent, r.log_cut)?;
+        db::set_unreleased(&db, *id, &r.unreleased, r.log_cut)?;
     }
-    db::silent_read(&db)?;
+    db::unreleased_read(&db)?;
 
     // Signatures missed on an earlier run: try them again first.
     let missed = db::pending(&db)?;
@@ -169,7 +169,7 @@ fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &
         payer_delta: r.payer_delta,
         log_cut: r.log_cut,
     };
-    db::add_tx(db, &t, &r.ixs, &r.tokens, &r.silent)?;
+    db::add_tx(db, &t, &r.ixs, &r.tokens, &r.unreleased)?;
     for ix in &r.ixs {
         let subject = ix.accounts.get("request").or_else(|| ix.accounts.get("seat")).and_then(Value::as_str).unwrap_or("");
         let failed = if r.ok { "" } else { "  (failed)" };

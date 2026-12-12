@@ -36,9 +36,9 @@
       <p class="note">
         In the words of upstream's explorer. A request is committed when the prover seals the server's response
         on-chain, and released when the seat releases the key; anyone may then open the response to its
-        conclusion (fulfilled, unanswered, no answer or faulted), which the request account holds and the ledger
-        does not log, so this page does not tell those apart. "The seat stayed silent" is the program's own
-        record (<code>pqtlsn/silent</code>) of a seat that never released. Where the node cut that record short,
+        conclusion (fulfilled, unanswered, no answer or faulted), which the program logs but this page does not
+        read yet, so it does not tell those apart. "The seat did not release" is the program's own
+        record (<code>pqtlsn/unreleased</code>) against the seat. Where the node cut that record short,
         the page says that the reason is not known.
       </p>
       <div id="outcomes" class="bars"></div>
@@ -59,9 +59,9 @@
 
       <h2>Seats</h2>
       <p class="note">
-        Of the attempts each seat answered for, how many it released; the rest the program itself logged as
-        silent (its <code>pqtlsn/silent</code> event). A request opened again after a silent seat counts once for
-        each seat that tried. One that expired before any commit is not a seat's fault and is not counted. Upstream's explorer shows
+        Of the attempts each seat answered for, how many it released; the rest the program itself logged against
+        the seat (its <code>pqtlsn/unreleased</code> event). A request opened again after a missing release counts once
+        for each seat that tried. One that expired before any commit is not a seat's fault and is not counted. Upstream's explorer shows
         each seat's events live; this is the same record added up over the whole history.
       </p>
       <div class="table-wrap">
@@ -71,9 +71,9 @@
         </table>
       </div>
       <p class="note legend">
-        Last 30 days, one square a day, by the day the seat released or was logged silent:
+        Last 30 days, one square a day, by the day the seat released or was logged for not releasing:
         <span class="day good"></span> every one released,
-        <span class="day bad"></span> at least one left silent,
+        <span class="day bad"></span> at least one not released,
         <span class="day"></span> none. On a computer, hover a square for its counts.
       </p>
 
@@ -152,7 +152,7 @@
           whole index is open data: <a href="index.db">download it</a> (SQLite) and query it yourself.
         </p>
         <p>
-          Earlier deployments, closed when upstream redeployed devnet at new ids, kept frozen with their index:
+          An earlier deployment, closed when upstream redeployed devnet at new ids, kept frozen with its index:
           <a href="archive/6XuB9BsdVnwpGC8d8RdfE9yJ5n3ersiJExCHZDhQd55u/">6XuB9…</a> (2026-12-10 to 2026-12-11).
         </p>
       </footer>

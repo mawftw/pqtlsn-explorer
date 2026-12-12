@@ -4,17 +4,13 @@ Upstream redeploys devnet whenever its code moves, at new ids or, less often, at
 itself in both cases and leaves the published page as it was. These steps bring it back. Read upstream's `sol/DEVNET.md`
 first: it names the new program and the commit it was built from.
 
+We follow the program that runs and keep no archive of the one before it (decided 2026-12-12): once the page is
+published for the new program, the old one's index is gone from it. `6XuB9…`, archived before that, stays as it is.
+Upstream's CI need not be green for this: we only read the chain.
+
 ## New program id (the usual case)
 
-1. **Archive the old deployment, before changing anything.** It needs the decoder the deployment was read with.
-
-   ```sh
-   scripts/archive.sh
-   ```
-
-   It reads the old program to its last transaction, writes `web/public/archive/<old program>/`, and links it from
-   the page's footer. It overwrites no archive, and a step that fails leaves none behind. Commit it.
-2. **Pin the new build.** In `indexer/Cargo.toml`, `rev` is the commit `sol/DEVNET.md` names (never `main`). Check the
+1. **Pin the new build.** In `indexer/Cargo.toml`, `rev` is the commit `sol/DEVNET.md` names (never `main`). Check the
    same commit out in `reference/pqtlsn`, then:
 
    ```sh
@@ -22,19 +18,21 @@ first: it names the new program and the commit it was built from.
    cargo test -p pqtlsn-explorer-indexer
    ```
 
-   What no longer compiles or passes is what changed. The branch `next-layouts` holds this work done ahead of time.
-3. **Name the deployment.** In `indexer/deployment.json`: the new `program`, the pinned commit as `rev` (`backfill`
+   What no longer compiles or passes is what changed.
+2. **Name the deployment.** In `indexer/deployment.json`: the new `program`, the pinned commit as `rev` (`backfill`
    refuses to run when the decoder is of another), and its `deploy_slot`, the "Last Deployed In Slot" of
 
    ```sh
    solana program show <new program> --url https://api.devnet.solana.com
    ```
-4. **Replace the test fixtures** (`indexer/tests/fixtures/`) with transactions of the new program, saved from
-   `getTransaction` at `finalized`: a settlement, one with a silent seat, a creation, a failed one, and one that only
-   mentions the program. Update the program id, and the data account, in the tests that name them.
-5. **Read it locally and compare.** `backfill` and `stats` into a new file under `.local/`. Check a few requests against
+3. **Replace the test fixtures** (`indexer/tests/fixtures/`) with transactions of the new program, saved from
+   `getTransaction` at `finalized`: a settlement alone in its transaction, a creation by a pool request and one its
+   requester proves, and all of a request that was reopened because its first seat did not release. Update the program id,
+   the seats and the amounts in the tests that name them. `failed.json` and `no_program_ix.json` are of `GV2f…`, and stay:
+   what they test names no layout. Where devnet has no such transaction yet, say so here.
+4. **Read it locally and compare.** `backfill` and `stats` into a new file under `.local/`. Check a few requests against
    upstream's explorer: outcome, seat, fees.
-6. Push, then `gh workflow run stats`, look at the page, run `scripts/security-check.py`.
+5. Push, then `gh workflow run stats`, look at the page, run `scripts/security-check.py`.
 
 ## Same id, another build
 
@@ -43,15 +41,17 @@ before it, read with the old decoder, and stops there with an error, however man
 
 1. Let the workflow (or a local run) stop so once, and check that nothing is left unread: the `pending` table of the
    index must be empty. What the old build ran is for the old decoder only, and the new one refuses it.
-2. Steps 2 to 6 above, for the build of **the upgrade it stopped at** (its slot is in the error), with no archive: the
-   history goes on in one index, whose `build` table says from which slot each commit was used. Never start that index
-   again from nothing. If several builds followed each other, follow each in turn.
+2. The steps above, for the build of **the upgrade it stopped at** (its slot is in the error): the history goes on in
+   one index, whose `build` table says from which slot each commit was used. Never start that index again from nothing.
+   If several builds followed each other, follow each in turn.
 
 ## What was rehearsed, 2026-12-12
 
-- `scripts/archive.sh` on the running devnet deployment (169 transactions), the page opened in a browser, then removed.
 - On a local validator, upstream's program at `9846e74` deployed, extended (anyone may do that; it is no new build),
   upgraded twice at the same id between two runs, then closed: `backfill` went on after the extension, stopped at the
   first of the two upgrades, stopped there again once the program was closed, and refused to read the whole history
   as the last build's.
-- Not rehearsed: a build whose layouts differ, on a live cluster. Upstream's `main` does not compile today.
+- The steps above, on devnet, from `GV2f…` (`9846e74`) to `aQTLjz5u…` (`1b44a7f`): all 201 transactions read. Four
+  requests and one seat compared with upstream's explorer (`STATUS.md`).
+- Not seen on devnet yet: a `Settle` that logs `pqtlsn/unreleased` (both events so far came at a `Reopen`), and a failed
+  transaction of this program.

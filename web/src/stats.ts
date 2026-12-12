@@ -69,7 +69,7 @@ function txLink(sig: Row[string] | undefined, label: string): Node {
 const OUTCOME_SHORT: Record<string, string> = {
   "released: the seat released the key": "released",
   "expired without a release": "expired",
-  "expired: the seat stayed silent": "seat silent",
+  "expired: the seat did not release": "unreleased",
   "expired: reason not known (log cut)": "log cut",
   "not settled yet": "open",
 };
@@ -77,7 +77,7 @@ const OUTCOME_SHORT: Record<string, string> = {
 const OUTCOME_TONE: Record<string, string> = {
   "released: the seat released the key": "good",
   "expired without a release": "warn",
-  "expired: the seat stayed silent": "bad",
+  "expired: the seat did not release": "bad",
   "expired: reason not known (log cut)": "warn",
 };
 
@@ -97,7 +97,7 @@ function draw(s: Stats) {
   const late = [
     ageDays >= 1 && !archived ? `The chain was last read ${ageDays === 1 ? "over a day" : `${ageDays} days`} ago: anything newer is missing here.` : "",
     left > 0 ? `${fmt(left)} known ${left === 1 ? "transaction is" : "transactions are"} not read yet: the endpoint did not return ${left === 1 ? "it" : "them"}.` : "",
-    cut > 0 ? `In ${fmt(cut)} ${cut === 1 ? "transaction" : "transactions"} that ended an attempt the node cut the log: a seat's silence there would be missing below.` : "",
+    cut > 0 ? `In ${fmt(cut)} ${cut === 1 ? "transaction" : "transactions"} that ended an attempt the node cut the log: a missing release there would not be counted below.` : "",
   ].filter(Boolean);
   $("late").textContent = late.join(" ");
   $("late").hidden = late.length === 0;
@@ -140,9 +140,9 @@ function draw(s: Stats) {
       { class: "strip" },
       ...days.map((day) => {
         const d = byDay.get(`${seat} ${day}`);
-        const [rel, silent] = [num(d?.released), num(d?.silent)];
-        const tone = silent > 0 ? "bad" : rel > 0 ? "good" : "";
-        return el("span", { class: `day ${tone}`, title: `${day}: ${rel} released, ${silent} left silent` });
+        const [rel, unreleased] = [num(d?.released), num(d?.unreleased)];
+        const tone = unreleased > 0 ? "bad" : rel > 0 ? "good" : "";
+        return el("span", { class: `day ${tone}`, title: `${day}: ${rel} released, ${unreleased} not released` });
       }),
     );
 

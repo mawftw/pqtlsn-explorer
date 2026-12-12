@@ -83,10 +83,9 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
   redeployed or closed whenever the code moves. Read the current id from `sol/DEVNET.md`. Not on mainnet.
 - Account layouts move fast. Since `9846e74` the wire crate (now `sol/wire` in upstream's `sol` workspace)
   reads only the current layouts (`request::is_request`, `PQSLREQD`); retired ones were dropped upstream.
-  Pin the commit devnet is built from (`sol/DEVNET.md`), not `main`. A redeploy gets new ids: archive the
-  old one first (`scripts/archive.sh`), then follow `docs/REDEPLOY.md`. The branch `next-layouts` holds the decoder
-  for layouts upstream has written but not deployed.
-- Request state changes are not logged as events. Only seat events (`pqtlsn/seat`, `pqtlsn/silent`) are.
+  Pin the commit devnet is built from (`sol/DEVNET.md`), not `main`. A redeploy gets new ids: follow
+  `docs/REDEPLOY.md`. We read the program that runs and archive no earlier one.
+- Events: `pqtlsn/seat`, `pqtlsn/unreleased` (until `1b44a7f` it was `pqtlsn/silent`) and `pqtlsn/request`, below.
 - Closed request accounts vanish, and `CloseRequest` becomes permissionless after a grace period. The indexer
   must therefore snapshot every account change and must not rely on reading history later.
 - Fees and bonds are paid in the DREGG token (Token-2022). SOL pays transaction fees and rent.

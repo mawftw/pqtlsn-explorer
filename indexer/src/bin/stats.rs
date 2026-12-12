@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 /// Per request, from its successful instructions: when it was created and in which transaction,
 /// its terms, the seat that served it last, whether it was released (the seat signed) and settled,
 /// and so how it ended. A request can be tried more than once (upstream's `Reopen` ends an attempt
-/// whose seat stayed silent): its outcome is the last attempt's, and each seat's record is kept by
+/// whose seat did not release): its outcome is the last attempt's, and each seat's record is kept by
 /// attempt, in ANSWERS.
 const REQUESTS: &str = "
 WITH steps AS (
@@ -50,18 +50,18 @@ attempt AS (
     WHERE n = 1
 ),
 -- Outcomes in upstream's words (its explorer's `stateWords`). A released request is opened later to
--- its conclusion (fulfilled, unanswered, no answer, faulted), which only the request account holds:
--- the ledger does not log it, so it is not told apart here.
--- A seat is silent only where the program says so: its `pqtlsn/silent` event, logged at settlement
--- for a committed request the seat never released. A request settled before any commit expired
+-- its conclusion (fulfilled, unanswered, no answer, faulted). The program logs it (`pqtlsn/request`); this
+-- index does not read that event yet (PLAN.md 4.1), so it is not told apart here.
+-- A missing release is the seat's only where the program says so: its `pqtlsn/unreleased` event, logged at settlement
+-- for a committed request the seat did not release. A request settled before any commit expired
 -- without a release, and is not the seat's fault. An event of an earlier attempt is not the request's
 -- end. A node keeps a transaction's log only up to a length, and anyone may settle beside noisy
--- instructions: where the settlement's log was cut, whether the seat was silent is not known.
-quiet AS (SELECT DISTINCT s.tx, s.request FROM silent s)
+-- instructions: where the settlement's log was cut, whether the program logged the seat is not known.
+logged AS (SELECT DISTINCT s.tx, s.request FROM unreleased s)
 SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat,
        CASE WHEN NOT settled THEN 'not settled yet'
             WHEN released THEN 'released: the seat released the key'
-            WHEN committed AND (r.settle_tx, r.request) IN (SELECT tx, request FROM quiet) THEN 'expired: the seat stayed silent'
+            WHEN committed AND (r.settle_tx, r.request) IN (SELECT tx, request FROM logged) THEN 'expired: the seat did not release'
             WHEN committed AND (SELECT log_cut FROM tx WHERE id = r.settle_tx) THEN 'expired: reason not known (log cut)'
             ELSE 'expired without a release' END AS outcome
 FROM r LEFT JOIN serving USING (request) LEFT JOIN attempt USING (request)
@@ -74,7 +74,7 @@ SELECT (SELECT COUNT(*) FROM tx) AS transactions, (SELECT COUNT(*) FROM req) AS 
        (SELECT MIN(block_time) FROM tx) AS first_time, (SELECT MAX(block_time) FROM tx) AS last_time,
        (SELECT MAX(slot) FROM tx) AS last_slot,
        (SELECT time FROM last_read) AS last_read, (SELECT COUNT(*) FROM pending) AS pending,
-       -- Where an attempt ended and its log was cut: a seat's silence there would be missing below.
+       -- Where an attempt ended and its log was cut: a missing release there would not be counted below.
        (SELECT COUNT(DISTINCT tx.id) FROM tx JOIN ix ON ix.tx = tx.id WHERE ok AND log_cut AND name IN ('SETTLE', 'REOPEN')) AS cut_logs,
        (SELECT rev FROM build ORDER BY from_slot DESC LIMIT 1) AS upstream
 ";
@@ -99,13 +99,13 @@ FROM req r ORDER BY r.created IS NULL, r.created DESC LIMIT 200
 ";
 
 /// What each seat did with each attempt it served: it released the key (its RELEASE), or the program
-/// logged it silent, when the attempt ended (at SETTLE, or at REOPEN, after which another seat may serve
+/// logged that it did not, when the attempt ended (at SETTLE, or at REOPEN, after which another seat may serve
 /// the same request). One row an attempt.
 const ANSWERS: &str = "
-SELECT i.request, i.seat, t.block_time AS time, 1 AS released, 0 AS silent
+SELECT i.request, i.seat, t.block_time AS time, 1 AS released, 0 AS unreleased
 FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'RELEASE' AND i.seat IS NOT NULL
 UNION ALL
-SELECT s.request, s.seat, t.block_time, 0, 1 FROM silent s JOIN tx t ON t.id = s.tx WHERE t.ok
+SELECT s.request, s.seat, t.block_time, 0, 1 FROM unreleased s JOIN tx t ON t.id = s.tx WHERE t.ok
 ";
 
 /// Each seat's owner: the account that created it (a successful CreateSeat; a failed one can name any
@@ -151,9 +151,9 @@ GROUP BY o.owner ORDER BY 2 DESC, 4 DESC, 1
 ";
 
 /// Each seat's last 30 days (counted back from the newest transaction), by the day it released or was
-/// logged silent: how many requests it released, and how many it left silent.
+/// logged as not having released: how many requests it released, and how many it did not.
 const SEAT_DAYS: &str = "
-SELECT seat, date(time, 'unixepoch') AS day, SUM(released) AS released, SUM(silent) AS silent
+SELECT seat, date(time, 'unixepoch') AS day, SUM(released) AS released, SUM(unreleased) AS unreleased
 FROM answers
 WHERE time > (SELECT MAX(block_time) FROM tx) - 30 * 86400
 GROUP BY 1, 2 ORDER BY 1, 2
@@ -286,9 +286,9 @@ fn run() -> Res<()> {
             "per_day" => println!("Requests created per day"),
             "outcomes" => println!("How requests ended"),
             "requests" => println!("Newest requests (up to 200)"),
-            "seats" => println!("Seats: of the attempts the seat answered for, how many it released (the rest the program logged as silent)"),
+            "seats" => println!("Seats: of the attempts the seat answered for, how many it released (the rest the program logged as unreleased)"),
             "owners" => println!("Seats by owner (the key that created them; one operator may hold several): seats, seats that answered a request, released of the attempts they answered"),
-            "seat_days" => println!("Seats by day (last 30 days): released / left silent"),
+            "seat_days" => println!("Seats by day (last 30 days): released / unreleased"),
             "fees" => println!("Paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
             "provers" => println!("Provers (the COMMIT's submitter): requests, asked itself, released, prover fee offered, and per request the SOL it paid"),
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
@@ -320,7 +320,7 @@ fn run() -> Res<()> {
                     int(&g("released")),
                     int(&g("answered"))
                 ),
-                "seat_days" => println!("  {}  {}  {} / {}", text(&g("seat")), text(&g("day")), int(&g("released")), int(&g("silent"))),
+                "seat_days" => println!("  {}  {}  {} / {}", text(&g("seat")), text(&g("day")), int(&g("released")), int(&g("unreleased"))),
                 "fees" => {
                     let units = num(&g("amount")) / 10f64.powf(num(&g("decimals")));
                     println!("  {:<24} {units:>14.2}  in {:>3} settlements  (mint {})", text(&g("role")), int(&g("settlements")), text(&g("mint")));
@@ -392,7 +392,8 @@ fn rows(db: &Connection, sql: &str) -> Res<Rows> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqtlsn_explorer_indexer::db::{add_tx, Ix, Silent, TokenChange, Tx};
+    use pqtlsn_explorer_indexer::ledger;
+    use pqtlsn_explorer_indexer::db::{add_tx, Ix, Unreleased, TokenChange, Tx};
 
     const MINT: &str = "mint";
 
@@ -403,16 +404,16 @@ mod tests {
         let fields = (name == "CREATE_REQUEST").then(|| json!({ "url": format!("https://example.org/{n}"), "seat_fee": 1 }));
         let ix = Ix { name: name.into(), tag: 0, accounts: accounts.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields };
         let tokens: Vec<TokenChange> = tokens.iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
-        // A settlement whose seat never released carries the program's silent event.
-        let silent: Vec<Silent> = accounts.iter().any(|(k, _)| *k == "silent").then(|| Silent { request: ix.accounts["request"].as_str().unwrap().into(), seat: "S".into() }).into_iter().collect();
-        add_tx(db, &t, &[ix], &tokens, &silent).unwrap();
+        // A settlement whose seat never released carries the program's event.
+        let unreleased: Vec<Unreleased> = accounts.iter().any(|(k, _)| *k == "unreleased").then(|| Unreleased { request: ix.accounts["request"].as_str().unwrap().into(), seat: "S".into() }).into_iter().collect();
+        add_tx(db, &t, &[ix], &tokens, &unreleased).unwrap();
     }
 
     fn section<'a>(s: &'a [(&str, Rows)], name: &str) -> &'a Rows {
         &s.iter().find(|(n, _)| *n == name).unwrap().1
     }
 
-    /// Five requests under one seat: released, left silent by the seat (a failed release does not
+    /// Five requests under one seat: released, not released by the seat (a failed release does not
     /// count), expired without a release (twice) and still open.
     #[test]
     fn outcomes_seat_rates_and_fees_follow_the_instructions() {
@@ -443,11 +444,11 @@ mod tests {
             vec![("request", r), ("escrow", "E"), ("seat", "S"), ("prover_token", "PT"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT"), ("mint", MINT)]
         };
         step(&mut db, true, "x", "SETTLE", &settle("A"), &[("E", -3_000_000), ("PT", 2_000_000), ("OT", 1_000_000)]);
-        // B's seat never released: the program logs it as silent.
-        let silent_b: Vec<_> = settle("B").into_iter().chain([("silent", "S")]).collect();
-        step(&mut db, true, "x", "SETTLE", &silent_b, &[("E", -1_000_000), ("RT", 1_000_000)]);
+        // B's seat never released: the program logs it.
+        let unreleased_b: Vec<_> = settle("B").into_iter().chain([("unreleased", "S")]).collect();
+        step(&mut db, true, "x", "SETTLE", &unreleased_b, &[("E", -1_000_000), ("RT", 1_000_000)]);
         step(&mut db, true, "x", "SETTLE", &settle("C"), &[]);
-        // E was sealed and never released, but the program did not log the seat as silent: no
+        // E was sealed and never released, but the program did not log the seat: no
         // proof, and not counted against the seat.
         step(&mut db, true, "x", "SETTLE", &settle("E"), &[]);
 
@@ -467,7 +468,7 @@ mod tests {
 
         let outcome = |o: &str| section(&s, "outcomes").iter().find(|r| r["outcome"] == json!(o)).map(|r| r["requests"].clone());
         assert_eq!(outcome("released: the seat released the key"), Some(json!(1)));
-        assert_eq!(outcome("expired: the seat stayed silent"), Some(json!(1)));
+        assert_eq!(outcome("expired: the seat did not release"), Some(json!(1)));
         assert_eq!(outcome("expired without a release"), Some(json!(2)));
         assert_eq!(outcome("not settled yet"), Some(json!(1)));
 
@@ -475,10 +476,10 @@ mod tests {
         assert_eq!(seats.len(), 1);
         assert_eq!((&seats[0]["seat"], &seats[0]["owner"], &seats[0]["sealed"], &seats[0]["released"]), (&json!("S"), &json!("op"), &json!(2), &json!(1)));
 
-        // By day: the seat released A and left B silent, both settled on the same day.
+        // By day: the seat released A and not B, both settled on the same day.
         let days = section(&s, "seat_days");
         assert_eq!(days.len(), 1);
-        assert_eq!((&days[0]["seat"], &days[0]["day"], &days[0]["released"], &days[0]["silent"]), (&json!("S"), &json!("1970-01-02"), &json!(1), &json!(1)));
+        assert_eq!((&days[0]["seat"], &days[0]["day"], &days[0]["released"], &days[0]["unreleased"]), (&json!("S"), &json!("1970-01-02"), &json!(1), &json!(1)));
 
         let fee = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
         assert_eq!(fee("prover"), Some(json!(2_000_000)));
@@ -507,13 +508,13 @@ mod tests {
         assert_eq!(role("requester")["requests"], json!(4));
     }
 
-    /// Plan step 1.4: a request whose first seat stays silent is opened again (upstream's `Reopen`) and
+    /// Plan step 1.4: a request whose first seat does not release is opened again (upstream's `Reopen`) and
     /// a second seat, with a second prover, answers it. Each seat has its own attempt in its record, and
     /// so has each prover; the request itself was released.
     #[test]
     fn a_reopened_request_gives_each_seat_the_attempt_it_served() {
         let mut db = db::open(":memory:").unwrap();
-        // (what, its accounts, who paid, the seat logged silent)
+        // (what, its accounts, who paid, the seat logged)
         let steps: &[(&str, &[(&str, &str)], &str, Option<&str>)] = &[
             ("CREATE_REQUEST", &[("requester", "rq"), ("request", "A")], "rq", None),
             ("COMMIT", &[("submitter", "p1"), ("request", "A"), ("seat", "S1")], "p1", None),
@@ -528,17 +529,17 @@ mod tests {
             ("REOPEN", &[("request", "B"), ("prover_token", "PT")], "x", Some("S1")),
             ("SETTLE", &[("request", "B"), ("seat", "zzz")], "x", None),
         ];
-        for (n, (name, acc, payer, silent)) in steps.iter().enumerate() {
+        for (n, (name, acc, payer, unreleased)) in steps.iter().enumerate() {
             let t = Tx { signature: &format!("r{n}"), program: "prog", slot: n as u64, block_time: Some(86_400), ok: true, payer, fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false };
             let ix = Ix { name: name.to_string(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None };
             let request = acc.iter().find(|(k, _)| *k == "request").unwrap().1;
-            let silent: Vec<Silent> = silent.iter().map(|s| Silent { request: request.into(), seat: s.to_string() }).collect();
-            add_tx(&mut db, &t, &[ix], &[], &silent).unwrap();
+            let unreleased: Vec<Unreleased> = unreleased.iter().map(|s| Unreleased { request: request.into(), seat: s.to_string() }).collect();
+            add_tx(&mut db, &t, &[ix], &[], &unreleased).unwrap();
         }
         let (_, s) = compute(&db).unwrap();
         let seats: Vec<_> = section(&s, "seats").iter().map(|r| (r["seat"].as_str().unwrap(), r["sealed"].as_i64().unwrap(), r["released"].as_i64().unwrap())).collect();
         assert_eq!(seats, [("S1", 2, 0), ("S2", 1, 1)]);
-        let days: Vec<_> = section(&s, "seat_days").iter().map(|r| (r["seat"].as_str().unwrap(), r["released"].as_i64().unwrap(), r["silent"].as_i64().unwrap())).collect();
+        let days: Vec<_> = section(&s, "seat_days").iter().map(|r| (r["seat"].as_str().unwrap(), r["released"].as_i64().unwrap(), r["unreleased"].as_i64().unwrap())).collect();
         assert_eq!(days, [("S1", 0, 2), ("S2", 1, 0)]);
         let request = |r: &str| section(&s, "requests").iter().find(|x| x["request"] == json!(r)).map(|x| (x["outcome"].clone(), x["seat"].clone())).unwrap();
         assert_eq!(request("A"), (json!("released: the seat released the key"), json!("S2")));
@@ -551,7 +552,31 @@ mod tests {
         assert_eq!(cost("someone else"), (json!(2), json!(2.5)));
     }
 
-    /// Anyone may settle, beside instructions that log until the node cuts the log: the program's silent
+    /// Devnet's request `ELdVQyhV…`, each transaction as `getTransaction` gives it (only the uploads are left
+    /// out): the first seat did not release, the request was opened again, the second seat answered.
+    #[test]
+    fn a_real_reopened_request_is_read_as_it_happened() {
+        const PROGRAM: &str = "aQTLjz5u3FJMd2y1qZiMadaHktSoXUfqzrMCMX7cQwS";
+        let layouts: Value = serde_json::from_str(ledger::LAYOUTS).unwrap();
+        let txs: Vec<Value> = serde_json::from_str(include_str!("../../tests/fixtures/reopened.json")).unwrap();
+        let mut db = db::open(":memory:").unwrap();
+        for (n, tx) in txs.iter().enumerate() {
+            let r = ledger::read(tx, PROGRAM, &layouts);
+            let t = Tx { signature: &format!("sig{n}"), program: PROGRAM, slot: r.slot, block_time: r.block_time, ok: r.ok, payer: &r.payer, fee: r.fee, compute_units: r.compute_units, payer_delta: r.payer_delta, log_cut: r.log_cut };
+            add_tx(&mut db, &t, &r.ixs, &r.tokens, &r.unreleased).unwrap();
+        }
+        let (_, s) = compute(&db).unwrap();
+        let mut seats: Vec<_> = section(&s, "seats").iter().map(|r| (r["seat"].as_str().unwrap(), r["sealed"].clone(), r["released"].clone())).collect();
+        seats.sort_by_key(|r| r.0);
+        assert_eq!(seats, [("45ZZ5UEYGKhFL3dXVvCVZyUBBGtKzpfnsNwJCiEkgCuR", json!(1), json!(0)), ("4v8NQk8sTnjFBDBncGNHsPL9TaWpNFaXR9e6fRbeZCnY", json!(1), json!(1))]);
+        let outcomes: Vec<_> = section(&s, "requests").iter().map(|r| r["outcome"].as_str().unwrap()).collect();
+        assert_eq!(outcomes, ["released: the seat released the key"]);
+        // What the request offered its seat, and the builders' twentieth on top; its requester proved it, so no prover's fee.
+        let fee = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
+        assert_eq!((fee("seat owner"), fee("builder"), fee("prover")), (Some(json!(67_000_000)), Some(json!(3_350_000)), None));
+    }
+
+    /// Anyone may settle, beside instructions that log until the node cuts the log: the program's
     /// event is then lost. The seat must not pass for one that was never at fault.
     #[test]
     fn a_settlement_whose_log_was_cut_is_not_called_faultless() {
@@ -564,7 +589,7 @@ mod tests {
         let (summary, s) = compute(&db).unwrap();
         let outcome = |r: &str| section(&s, "requests").iter().find(|x| x["request"] == json!(r)).unwrap()["outcome"].clone();
         assert_eq!(outcome("A"), json!("expired: reason not known (log cut)"));
-        // Nothing was committed for B: no seat could be silent, whatever the log held.
+        // Nothing was committed for B: no seat could miss a release, whatever the log held.
         assert_eq!(outcome("B"), json!("expired without a release"));
         assert_eq!(summary["cut_logs"], json!(2));
     }
@@ -603,8 +628,8 @@ mod tests {
         assert_eq!((amount("prover"), amount("prover's bond, returned")), (Some(json!(40)), Some(json!(4))));
     }
 
-    /// A request whose last seat was silent may be opened again and settled in one transaction: the silence
-    /// is that seat's, but the request ended open, with nothing committed.
+    /// A request whose last seat did not release may be opened again and settled in one transaction: the event
+    /// names that seat, but the request ended open, with nothing committed.
     #[test]
     fn a_reopen_and_a_settlement_in_one_transaction_are_told_apart() {
         let mut db = db::open(":memory:").unwrap();
@@ -612,7 +637,7 @@ mod tests {
         tx(&mut db, 2, true, "pv", "COMMIT", &[("request", "A"), ("seat", "S"), ("submitter", "pv")], &[]);
         let ix = |name: &str| Ix { name: name.into(), tag: 0, fields: None, accounts: [("request".to_string(), json!("A"))].into_iter().collect() };
         let t = Tx { signature: "end", program: "prog", slot: 3, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false };
-        add_tx(&mut db, &t, &[ix("REOPEN"), ix("SETTLE")], &[], &[Silent { request: "A".into(), seat: "S".into() }]).unwrap();
+        add_tx(&mut db, &t, &[ix("REOPEN"), ix("SETTLE")], &[], &[Unreleased { request: "A".into(), seat: "S".into() }]).unwrap();
         let (_, s) = compute(&db).unwrap();
         assert_eq!(section(&s, "requests")[0]["outcome"], json!("expired without a release"));
         assert_eq!((section(&s, "seats")[0]["sealed"].clone(), section(&s, "seats")[0]["released"].clone()), (json!(1), json!(0)));
@@ -632,7 +657,7 @@ mod tests {
         step(&mut db, true, "CREATE_SEAT", &[("owner", "op"), ("seat", "T")]);
         step(&mut db, true, "CREATE_SEAT", &[("owner", "solo"), ("seat", "U")]);
         step(&mut db, false, "CREATE_SEAT", &[("owner", "evil"), ("seat", "S")]);
-        // S answers A (released) and B (silent); U answers C (released); nobody asks T.
+        // S answers A (released) and B (not released); U answers C (released); nobody asks T.
         for (r, seat) in [("A", "S"), ("B", "S"), ("C", "U")] {
             step(&mut db, true, "CREATE_REQUEST", &[("request", r), ("seat", seat)]);
             step(&mut db, true, "COMMIT", &[("request", r), ("seat", seat)]);
@@ -641,7 +666,7 @@ mod tests {
         step(&mut db, true, "RELEASE", &[("request", "A"), ("seat", "S")]);
         step(&mut db, true, "RELEASE", &[("request", "C"), ("seat", "U")]);
         step(&mut db, true, "SETTLE", &[("request", "A"), ("seat", "S")]);
-        step(&mut db, true, "SETTLE", &[("request", "B"), ("seat", "S"), ("silent", "S")]);
+        step(&mut db, true, "SETTLE", &[("request", "B"), ("seat", "S"), ("unreleased", "S")]);
         step(&mut db, true, "SETTLE", &[("request", "C"), ("seat", "U")]);
 
         let (_, s) = compute(&db).unwrap();
@@ -708,9 +733,9 @@ mod tests {
         assert_eq!(roles, vec![&json!("seat owner")]);
     }
 
-    /// A pool prover under the response check posts a bond when it claims and gets it back at
-    /// settlement: that is not a fee. A lapsed claim's settlement returns the bond alone and the
-    /// request waits for another claim; a faulted prover gets nothing, its bond is the requester's.
+    /// A pool prover under the response check posts a bond with its commitment and gets it back at
+    /// settlement: that is not a fee. Reopening an attempt returns the bond alone and the request
+    /// waits for another commitment; a faulted prover gets nothing, its bond is the requester's.
     #[test]
     fn a_returned_bond_is_not_counted_as_a_fee() {
         let mut db = db::open(":memory:").unwrap();
@@ -725,23 +750,24 @@ mod tests {
         };
         // A: no bond. The whole payment is the fee.
         step(&mut db, "CREATE_REQUEST", "A", &[("RT", -24), ("E", 24)]);
-        step(&mut db, "CLAIM", "A", &[]);
+        step(&mut db, "COMMIT", "A", &[]);
         step(&mut db, "SETTLE", "A", &[("E", -24), ("PT", 20), ("OT", 3), ("BT", 1)]);
-        // B: claimed and lapsed (the bond alone comes back), claimed again, then served.
+        // B: committed and reopened (the bond alone comes back), committed again, then served.
         step(&mut db, "CREATE_REQUEST", "B", &[("RT", -24), ("E", 24)]);
-        step(&mut db, "CLAIM", "B", &[("PT", -4), ("E", 4)]);
-        step(&mut db, "SETTLE", "B", &[("E", -4), ("PT", 4)]);
-        step(&mut db, "CLAIM", "B", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "COMMIT", "B", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "REOPEN", "B", &[("E", -4), ("PT", 4)]);
+        step(&mut db, "COMMIT", "B", &[("PT", -4), ("E", 4)]);
         step(&mut db, "SETTLE", "B", &[("E", -28), ("PT", 24), ("OT", 3), ("BT", 1)]);
         // C: faulted. The requester gets its escrow back and the prover's bond.
         step(&mut db, "CREATE_REQUEST", "C", &[("RT", -24), ("E", 24)]);
-        step(&mut db, "CLAIM", "C", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "COMMIT", "C", &[("PT", -4), ("E", 4)]);
         step(&mut db, "SETTLE", "C", &[("E", -28), ("RT", 28)]);
 
         let (_, s) = compute(&db).unwrap();
         let row = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| (r["amount"].clone(), r["settlements"].clone()));
         assert_eq!(row("prover"), Some((json!(40), json!(2))));
-        assert_eq!(row("prover's bond, returned"), Some((json!(8), json!(2))));
+        // B's first bond came back at the Reopen, not at a settlement.
+        assert_eq!(row("prover's bond, returned"), Some((json!(4), json!(1))));
         assert_eq!(row("seat owner"), Some((json!(6), json!(2))));
         assert_eq!(row("builder"), Some((json!(2), json!(2))));
         assert_eq!(row("requester refund"), Some((json!(28), json!(1))));

@@ -1,9 +1,9 @@
 //! Reading one transaction from the ledger (an RPC `getTransaction` result, JSON encoding): who paid
 //! what, the program's instructions with their accounts named, and the token balance changes.
 
-use crate::db::{Ix, Silent, TokenChange};
+use crate::db::{Ix, Unreleased, TokenChange};
 use base64::Engine;
-use pqtlsn_sol_wire::ix as wire;
+use pqtlsn_sol_wire::{account::request::MODE_POOL, ix as wire};
 use serde_json::{json, Value};
 
 /// Instruction tags and account lists, generated from the wire crate by `scripts/gen-layouts.sh`.
@@ -21,8 +21,8 @@ pub struct Read {
     pub payer_delta: i64,
     pub ixs: Vec<Ix>,
     pub tokens: Vec<TokenChange>,
-    /// The program's own record of a seat that never released (its `pqtlsn/silent` event).
-    pub silent: Vec<Silent>,
+    /// The program's own record of a seat that did not release (its `pqtlsn/unreleased` event).
+    pub unreleased: Vec<Unreleased>,
     /// The node cut the log short (it keeps about 10 kB a transaction), so an event may be missing.
     pub log_cut: bool,
 }
@@ -41,7 +41,7 @@ pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
         payer_delta: meta["postBalances"][0].as_i64().zip(meta["preBalances"][0].as_i64()).map_or(0, |(post, pre)| post - pre),
         ixs: program_instructions(tx, &keys, program, layouts),
         tokens: token_changes(tx, &keys),
-        silent: silent_events(tx, program, layouts),
+        unreleased: unreleased_events(tx, program, layouts),
         // The validator's own line; a program's lines always start with `Program `.
         log_cut: meta["logMessages"].as_array().into_iter().flatten().any(|l| l == "Log truncated"),
     }
@@ -70,11 +70,11 @@ fn instructions(tx: &Value) -> impl Iterator<Item = &Value> {
     })
 }
 
-/// The program's `[silent tag, request (32), seat (32)]` events: `Program data:` lines logged while
+/// The program's `[unreleased tag, request (32), seat (32)]` events: `Program data:` lines logged while
 /// the program itself, not one it called or that called it, is running.
-fn silent_events(tx: &Value, program: &str, layouts: &Value) -> Vec<Silent> {
+fn unreleased_events(tx: &Value, program: &str, layouts: &Value) -> Vec<Unreleased> {
     let b64 = base64::engine::general_purpose::STANDARD;
-    let tag = layouts["silent_event"].as_str().unwrap_or_default().as_bytes();
+    let tag = layouts["unreleased_event"].as_str().unwrap_or_default().as_bytes();
     let mut running: Vec<&str> = Vec::new();
     let mut out = Vec::new();
     for line in tx["meta"]["logMessages"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -88,7 +88,7 @@ fn silent_events(tx: &Value, program: &str, layouts: &Value) -> Vec<Silent> {
                 let parts: Vec<Vec<u8>> = parts.iter().filter_map(|p| b64.decode(p).ok()).collect();
                 if let [t, request, seat] = parts.as_slice() {
                     if let (false, true, Ok(request), Ok(seat)) = (tag.is_empty(), t == tag, <&[u8; 32]>::try_from(&request[..]), <&[u8; 32]>::try_from(&seat[..])) {
-                        out.push(Silent { request: crate::json::b58(request), seat: crate::json::b58(seat) });
+                        out.push(Unreleased { request: crate::json::b58(request), seat: crate::json::b58(seat) });
                     }
                 }
             }
@@ -146,26 +146,46 @@ fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Valu
             let tag = *data.first()?;
             let is_tag = |v: &Value| v.as_u64() == Some(u64::from(tag));
             let name = layouts["tags"].as_object()?.iter().find(|(_, v)| is_tag(v)).map(|(k, _)| k.clone());
-            let names: Vec<&str> = name
-                .as_ref()
-                .and_then(|n| layouts["accounts"][n].as_array())
-                .map(|l| l.iter().filter_map(|a| a.as_str()?.split(' ').next()).collect())
-                .unwrap_or_default();
+            let create = name.as_deref() == Some("CREATE_REQUEST");
+            let terms = if create { wire::CreateRequest::parse(&data[1..]).map(|(terms, _)| terms) } else { None };
+            let indices = ix["accounts"].as_array()?;
+            let names = name.as_ref().map_or_else(Vec::new, |n| account_names(&layouts["accounts"][n], terms.as_ref(), indices.len()));
             let mut accounts = serde_json::Map::new();
-            for (i, idx) in ix["accounts"].as_array()?.iter().enumerate() {
+            for (i, idx) in indices.iter().enumerate() {
                 let key = keys.get(idx.as_u64()? as usize)?;
-                let label = names.get(i).map_or_else(|| format!("account_{i}"), |n| n.to_string());
+                let label = names.get(i).cloned().unwrap_or_else(|| format!("account_{i}"));
                 accounts.insert(label, json!(key));
             }
-            let fields = (name.as_deref() == Some("CREATE_REQUEST")).then(|| create_request_fields(&data[1..]));
+            let fields = create.then(|| create_request_fields(terms));
             Some(Ix { name: name.unwrap_or_else(|| format!("tag {tag}")), tag, accounts, fields })
         })
         .collect()
 }
 
+/// The names of an instruction's first `n` accounts, from the wire crate's list for it. CreateRequest takes
+/// some accounts only under some terms, and ends with one or more seats (`seat`, `seat_2`, ...): what
+/// follows an account whose condition is not known stays without a name, rather than under a wrong one.
+fn account_names(list: &Value, terms: Option<&wire::CreateRequest>, n: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in list.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        match (entry.split_once('(').map(|(_, when)| when), terms) {
+            (None, _) => {}
+            (Some("pool only)"), Some(t)) => if t.mode != MODE_POOL { continue },
+            (Some("more than one request only)"), Some(t)) => if t.n_requests < 2 { continue },
+            _ => break,
+        }
+        let name = entry.split(' ').next().unwrap_or_default();
+        match name.strip_suffix("...") {
+            Some(many) => out.extend((out.len()..n).enumerate().map(|(k, _)| if k == 0 { many.to_string() } else { format!("{many}_{}", k + 1) })),
+            None => out.push(name.to_string()),
+        }
+    }
+    out
+}
+
 /// A CreateRequest's terms, decoded by the wire crate; `{}` when it does not parse.
-fn create_request_fields(data: &[u8]) -> Value {
-    match wire::CreateRequest::parse(data) {
+fn create_request_fields(terms: Option<wire::CreateRequest>) -> Value {
+    match terms {
         Some(c) => json!({
             "url": String::from_utf8_lossy(c.url),
             "server_name": String::from_utf8_lossy(c.server_name),
@@ -184,7 +204,7 @@ mod tests {
     //! `getTransaction` at `finalized`.
     use super::*;
 
-    const PROGRAM: &str = "GV2fcXGfYYjG7nfPVyQz5EHHRdMXstRqwWJTjTEkZjA3";
+    const PROGRAM: &str = "aQTLjz5u3FJMd2y1qZiMadaHktSoXUfqzrMCMX7cQwS";
 
     fn fixture(name: &str) -> Read {
         let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
@@ -208,48 +228,108 @@ mod tests {
         let escrow = ix.accounts["escrow"].as_str().unwrap();
         assert!(r.tokens.iter().any(|c| c.account == escrow && c.delta < 0));
         assert!(r.fee > 0 && r.compute_units.unwrap() > 0);
-        // Released: no silent seat.
-        assert!(r.silent.is_empty());
+        // Released: no such event.
+        assert!(r.unreleased.is_empty());
     }
 
-    #[test]
-    fn a_settlement_of_a_silent_seat_carries_the_program_s_event() {
-        let r = fixture("settle_silent");
-        let ix = r.ixs.iter().find(|i| i.name == "SETTLE").expect("a settlement");
-        assert_eq!(r.silent.len(), 1);
-        assert_eq!(json!(r.silent[0].request), ix.accounts["request"]);
-        assert_eq!(json!(r.silent[0].seat), ix.accounts["seat"]);
+    /// The transactions of one devnet request whose first seat did not release (only the uploads are left out).
+    fn reopened() -> Vec<Value> {
+        serde_json::from_str(include_str!("../tests/fixtures/reopened.json")).unwrap()
     }
 
+    /// The seat the program logs at a Reopen is the one the request was committed to. An event under another
+    /// name, as `pqtlsn/silent` was until upstream renamed it, would be lost without a word: this fails then.
     #[test]
-    fn a_create_request_s_terms_are_decoded() {
-        let r = fixture("create");
-        let ix = r.ixs.iter().find(|i| i.name == "CREATE_REQUEST").expect("a CreateRequest");
-        let f = ix.fields.as_ref().expect("fields");
-        assert!(f["url"].as_str().unwrap().starts_with("https://"), "{f}");
-        assert!(f["url"].as_str().unwrap().contains(f["server_name"].as_str().unwrap()), "{f}");
-        // A pool request offered for free on devnet: fees can be zero, the deadline cannot.
-        assert_eq!(f["mode"], json!("pool"));
-        assert!(f["seat_fee"].is_u64() && f["prover_fee"].is_u64());
-        assert!(f["deadline_slot"].as_u64().unwrap() > r.slot);
-        // Other instructions carry no fields.
-        assert!(r.ixs.iter().filter(|i| i.name != "CREATE_REQUEST").all(|i| i.fields.is_none()));
+    fn a_reopen_carries_the_program_s_event_against_the_seat_that_did_not_release() {
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let txs: Vec<Read> = reopened().iter().map(|tx| read(tx, PROGRAM, &layouts)).collect();
+        let step = |name: &str| txs.iter().find(|r| r.ixs.iter().any(|i| i.name == name)).unwrap();
+        let commit = step("COMMIT").ixs.iter().find(|i| i.name == "COMMIT").unwrap();
+        let logged = &step("REOPEN").unreleased;
+        assert_eq!(logged.len(), 1);
+        assert_eq!((json!(logged[0].request), json!(logged[0].seat)), (commit.accounts["request"].clone(), commit.accounts["seat"].clone()));
+        // Nothing else in the request's life logs one: the second seat released.
+        assert_eq!(txs.iter().map(|r| r.unreleased.len()).sum::<usize>(), 1);
+    }
+
+    /// A transaction of one CreateRequest as upstream's own encoder writes it, with `seats` seats:
+    /// for the terms no devnet request has.
+    fn create(mode: u8, n_requests: u8, seats: usize) -> Value {
+        let terms = wire::CreateRequest {
+            nonce: 1, prover_fee: 2, seat_fee: 3, deadline_slot: 900, mode, prover_pay: 0, check: 0, engines: 0, answer: 0, suite: 0, recipient: [0; 32], n_requests,
+            max_response_records: 0, max_response_bytes: 0, provers: &[[9; 32]], spki_sha256: [0; 32], server_name: b"example.org",
+            template: [0; 32], url: b"https://example.org/x", query: b"q",
+        };
+        let mut data = vec![0; terms.len()];
+        assert_eq!(terms.encode(wire::RequestBumps::default(), &mut data), Some(data.len()));
+        let mut keys = vec![PROGRAM.to_string()];
+        keys.extend(["payer", "requester", "request", "escrow", "requester_token", "mint", "token_program", "system", "builder_token"].map(String::from));
+        if mode == MODE_POOL { keys.push("template".into()); }
+        if n_requests > 1 { keys.push("results".into()); }
+        keys.extend((1..=seats).map(|k| if k == 1 { "seat".into() } else { format!("seat_{k}") }));
+        let accounts: Vec<usize> = (1..keys.len()).collect();
+        json!({ "slot": 800, "meta": { "err": null }, "transaction": { "message": { "accountKeys": keys,
+            "instructions": [{ "programIdIndex": 0, "accounts": accounts, "data": bs58::encode(&data).into_string() }] } } })
+    }
+
+    /// Which accounts a CreateRequest takes depends on its terms: each must get its own name, the seats
+    /// above all, or a request would be put down to another account.
+    #[test]
+    fn a_create_request_s_terms_are_decoded_and_its_accounts_named() {
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        for (mode, n_requests, seats) in [(0, 1, 1), (0, 1, 4), (0, 3, 2), (1, 1, 1), (1, 2, 3)] {
+            let tx = create(mode, n_requests, seats);
+            let r = read(&tx, PROGRAM, &layouts);
+            let ix = &r.ixs[0];
+            assert_eq!(ix.name, "CREATE_REQUEST");
+            // Each key is the name its account must get.
+            assert_eq!(ix.accounts.len(), tx["transaction"]["message"]["accountKeys"].as_array().unwrap().len() - 1);
+            assert!(ix.accounts.iter().all(|(name, key)| key == name), "{:?}", ix.accounts);
+            let f = ix.fields.as_ref().expect("fields");
+            assert_eq!((&f["url"], &f["server_name"]), (&json!("https://example.org/x"), &json!("example.org")));
+            assert_eq!((&f["prover_fee"], &f["seat_fee"], &f["deadline_slot"]), (&json!(2), &json!(3), &json!(900)));
+            assert_eq!(f["mode"], json!(crate::mode_name(mode)));
+        }
+        // Terms that do not parse: no seat is named, for which account it is is not known.
+        let mut tx = create(0, 1, 1);
+        tx["transaction"]["message"]["instructions"][0]["data"] = json!(bs58::encode([wire::CREATE_REQUEST, 0]).into_string());
+        let r = read(&tx, PROGRAM, &layouts);
+        let names: Vec<&str> = r.ixs[0].accounts.keys().map(String::as_str).filter(|n| n.starts_with("account_")).collect();
+        assert_eq!((names, r.ixs[0].accounts.len()), (vec!["account_10", "account_9"], 11));
+        assert_eq!(r.ixs[0].fields, Some(json!({})));
+    }
+
+    /// Devnet's own: a pool request, whose template is uploaded in the same transaction, and one its requester
+    /// proves. Each names the seat that took its Commit later.
+    #[test]
+    fn a_real_create_request_is_read_with_its_terms_and_its_seat() {
+        for (name, mode, prover_fee, seat_fee) in [("create_pool", "pool", 92_200_000, 90_200_000), ("create_self", "self", 0, 67_000_000)] {
+            let r = fixture(name);
+            let ix = r.ixs.iter().find(|i| i.name == "CREATE_REQUEST").expect("a CreateRequest");
+            let f = ix.fields.as_ref().expect("fields");
+            assert_eq!((&f["url"], &f["server_name"], &f["mode"]), (&json!("https://api.kraken.com/0/public/Time"), &json!("api.kraken.com"), &json!(mode)));
+            assert_eq!((&f["prover_fee"], &f["seat_fee"]), (&json!(prover_fee), &json!(seat_fee)));
+            assert!(f["deadline_slot"].as_u64().unwrap() > r.slot);
+            assert!(!ix.accounts.keys().any(|k| k.starts_with("account_")), "{:?}", ix.accounts);
+            assert_eq!(ix.accounts["seat"], json!("4v8NQk8sTnjFBDBncGNHsPL9TaWpNFaXR9e6fRbeZCnY"));
+            // Other instructions carry no fields.
+            assert!(r.ixs.iter().filter(|i| i.name != "CREATE_REQUEST").all(|i| i.fields.is_none()));
+        }
     }
 
     /// A node that cuts a log ends it with its own line, and the events after the cut are gone. A program
     /// that logs the same words does not count as a cut: its lines start with `Program log:`.
     #[test]
     fn a_cut_log_is_marked_and_a_program_cannot_fake_one() {
-        let path = format!("{}/tests/fixtures/settle_silent.json", env!("CARGO_MANIFEST_DIR"));
-        let mut tx: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let mut tx = reopened().into_iter().find(|tx| read(tx, PROGRAM, &layouts).ixs.iter().any(|i| i.name == "REOPEN")).unwrap();
         let whole = read(&tx, PROGRAM, &layouts);
-        assert_eq!((whole.silent.len(), whole.log_cut), (1, false));
+        assert_eq!((whole.unreleased.len(), whole.log_cut), (1, false));
         tx["meta"]["logMessages"] = json!(["Program log: Log truncated"]);
         assert!(!read(&tx, PROGRAM, &layouts).log_cut);
         tx["meta"]["logMessages"] = json!([format!("Program {PROGRAM} invoke [1]"), "Log truncated"]);
         let cut = read(&tx, PROGRAM, &layouts);
-        assert_eq!((cut.silent.len(), cut.log_cut), (0, true));
+        assert_eq!((cut.unreleased.len(), cut.log_cut), (0, true));
     }
 
     /// Real transactions of a local validator: an upgrade of upstream's program, and an extension, which
@@ -302,18 +382,15 @@ mod tests {
     #[test]
     fn any_instruction_data_is_read_without_a_panic() {
         let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
-        let path = format!("{}/tests/fixtures/create.json", env!("CARGO_MANIFEST_DIR"));
-        let tx: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let keys: Vec<String> = account_keys(&tx).into_iter().map(String::from).collect();
-        let ours = keys.iter().position(|k| k == PROGRAM).unwrap() as u64;
-        let at = tx["transaction"]["message"]["instructions"].as_array().unwrap().iter().position(|i| i["programIdIndex"] == json!(ours)).unwrap();
+        let tx = create(0, 2, 2);
+        let at = 0;
         let real = bs58::decode(tx["transaction"]["message"]["instructions"][at]["data"].as_str().unwrap()).into_vec().unwrap();
         // A fixed seed: a failure repeats.
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
         for n in 0..3_000u64 {
             let mut data = match n % 3 {
-                // The real CreateRequest, cut short or with bytes changed.
+                // The CreateRequest, cut short or with bytes changed.
                 0 => real[..(rnd() as usize) % (real.len() + 1)].to_vec(),
                 1 => real.clone(),
                 // Every tag, with random bytes behind it.
@@ -325,9 +402,9 @@ mod tests {
             let mut t = tx.clone();
             t["transaction"]["message"]["instructions"][at]["data"] = json!(bs58::encode(&data).into_string());
             if n % 5 == 0 { t["transaction"]["message"]["instructions"][at]["accounts"] = json!([rnd() % 300, 0, rnd()]); }
-            t["meta"]["logMessages"] = json!([format!("Program {PROGRAM} invoke [1]"), "Program data: cHF0bHNuL3NpbGVudA== AA== !!", "Program", "", format!("Program {PROGRAM} success")]);
+            t["meta"]["logMessages"] = json!([format!("Program {PROGRAM} invoke [1]"), "Program data: cHF0bHNuL3VucmVsZWFzZWQ= AA== !!", "Program", "", format!("Program {PROGRAM} success")]);
             let r = read(&t, PROGRAM, &layouts);
-            assert!(r.silent.is_empty());
+            assert!(r.unreleased.is_empty());
         }
     }
 }
