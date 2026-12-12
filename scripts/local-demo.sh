@@ -6,13 +6,13 @@
 #   (cd reference/pqtlsn/sol && cargo build --release -p pqtlsn-sol-client)
 #   (cd reference/pqtlsn/sol/program && cargo-build-sbf --arch v3 -- --ignore-rust-version)
 #
-# Keys are throwaway and live in .local/ (gitignored). The validator keeps running; stop it with
-#   kill "$(cat .local/validator.pid)"
+# Keys are throwaway and live in .local/demo/ (gitignored, wiped by every start). The validator keeps running; stop it with
+#   kill "$(cat .local/demo/validator.pid)"
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 R=$ROOT/reference/pqtlsn
 S=$R/sol/target/release/pqtlsn-sol
-W=$ROOT/.local
+W=$ROOT/.local/demo
 RPC=http://127.0.0.1:18899
 
 rm -rf "$W" && mkdir -p "$W" && cd "$W"

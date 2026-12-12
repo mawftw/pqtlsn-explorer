@@ -27,7 +27,7 @@ scripts/local-demo.sh --loop          # a local validator, with the demo running
 (cd web && npm install && npm run dev) # the explorer at http://localhost:5173
 ```
 
-Stop the demo loop with Ctrl-C, then the validator with `kill "$(cat .local/validator.pid)"`.
+Stop the demo loop with Ctrl-C, then the validator with `kill "$(cat .local/demo/validator.pid)"`.
 
 The index is one SQLite file. `backfill` reads a program's past from the ledger into it (every
 transaction that called it; a rerun only adds new ones), `watch` adds every account change as it
@@ -46,5 +46,5 @@ GitHub Actions and publishes that page to GitHub Pages, so it needs no machine o
 published beside the page as open data (`index.db`, SQLite), and is where a run starts if the Actions cache is
 gone.
 
-Against the local demo, leave out `--rpc` and `--ws` and use `--program "$(cat .local/program.id)"`. `watch --out
+Against the local demo, leave out `--rpc` and `--ws` and use `--program "$(cat .local/demo/program.id)"`. `watch --out
 FILE` also writes each change as a JSON line with its raw bytes, the input of `scripts/check-wasm.mjs`.
