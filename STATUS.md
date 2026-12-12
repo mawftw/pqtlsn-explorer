@@ -217,6 +217,48 @@ _Last updated: 2026-12-10_
   BUILDING's missing list for an explorer and for provers is unchanged.
 - emberian/pqtlsn#1 still open, no reply. Elsewhere only `dregg-winter-workshop` moved.
 
+## Ways to help beyond the explorer, researched 2026-12-12
+
+Nothing here was sent upstream. Read: the issues and pull requests of nine emberian repositories, pqtlsn's
+`docs/`, and its CI. Built and run: upstream `main` at f088620.
+
+**How upstream takes help.** pqtlsn's `docs/BUILDING.md` ("Reporting a bug") asks for an issue with the commit,
+the command and what was seen, and says a failing test is the most useful report. In dregg, outside pull
+requests with tests or measurements do land, some as cherry-picks with the author kept while the pull request
+shows as closed unmerged (dregg #72). pqtlsn has had no outside pull request; its one open issue is ours.
+
+**A finding we can reproduce: `notarize` is slow to start on servers behind CloudFront.** Its default,
+`--group auto`, first tries MLKEM1024 under each of three cipher suites. The CloudFront servers below do not
+refuse that group at once: they stay silent for 10 to 20 s, then alert or let the read time out. OpenSSL 3.6.2
+offering only MLKEM1024 to aws.amazon.com got no answer within 12 s either, so the silence is the server's;
+trying the same group three times is the client's.
+
+| URL | `--group auto` (default) | `--group hybrid` |
+|---|---|---|
+| `https://aws.amazon.com/robots.txt` | 64 s, 63 s (an earlier run: 54 s) | 3 s, 3 s |
+| `https://api.bybit.com/v5/market/time` | 47 s, 46 s | 3 s, 3 s |
+
+`probe` takes 100 s on aws.amazon.com and prints nothing until it ends. One CloudFront name
+(`d111111abcdef8.cloudfront.net`) answered at once, so not every one is slow. In the code: `choose_group`,
+`crates/pqtlsn-cli/src/notarize.rs`. The Solana client passes `Options::default()` (`sol/client/src/answer.rs`),
+so it should wait too; that is read from the code, not run. Possible fixes: try the hybrid group first, or
+leave a group after its first timeout. Which one is upstream's call: pure MLKEM1024 first looks deliberate.
+
+**Public APIs that work.** With the notary in the same process (a demonstration, no independent seat), ten of
+eleven public URLs notarized and verified in 3 to 5 s: kraken, coinbase, npm, PyPI, crates.io, hermes.pyth.network
+(whose answer was "unauthorized"), weather.gov, federalreserve.gov, coingecko, osv.dev. api.github.com and
+api.open-meteo.com complete no post-quantum group.
+
+**pqtlsn's CI** failed on seven commits on 2026-12-11 and 12 and is green again at f088620; nothing to fix.
+
+**Ranked, for the maintainer to choose:**
+
+1. Report the CloudFront delay, or send a fix with a test. Small, measured, useful to anyone asking such an API.
+2. A table of which public APIs can be notarized, re-measured on a schedule. Upstream names only a few servers.
+3. An independent seat or a published notary: what upstream asks for most plainly, but it needs a host that
+   stays up. Upstream measured 1.39 GB at peak for prover and notary together; a seat alone is not measured here.
+4. dregg's open issues: mostly deep node work in a large Lean and Rust code base; not a first step for us.
+
 ## Next
 
 0. Check that a scheduled run of the workflow lands. As of 2026-12-12 02:30 UTC none ever has (19 hours,
