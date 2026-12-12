@@ -14,8 +14,8 @@ The current state, what is next, and what is open. What was done before is in gi
 - Compared with upstream's explorer the same evening: requests `ELdVQyhV…` (reopened), `hMaJVDnZ…` (pool), `Hqk3UQLk…`
   and `9j1ENHH8…` (expired) have the same seat, fees, outcome and settling transaction in both.
 - An earlier deployment, `6XuB9…`, stays published as it was, with its index. No more are archived (2026-12-12).
-- Plan: 1.1, 1.2 and 1.4 are done; 1.5 and 1.7 too; 1.3 is in its seven-day check, to 2026-12-19. Next: hostile-data tests for the program's
-  events, a larger `scripts/security-check.py`, Node 24, 1.6, and a review by Codex.
+- Plan: phase 1 is done but for 1.3's seven-day check (to 2026-12-19) and a review by Codex, which is next. Then 4.1.
+- The page and the workflows are built with Node 24. The live page and its wasm decoder are gone (1.6).
 
 ## How it stays current
 

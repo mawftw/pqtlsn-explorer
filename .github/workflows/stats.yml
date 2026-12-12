@@ -100,14 +100,12 @@ jobs:
           cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json > web/public/stats.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 24
       - name: Build the page
         working-directory: web
         run: |
           npm ci --ignore-scripts
-          # Type-check only the stats page: the live page imports the wasm decoder, not built here.
-          npx tsc --noEmit --ignoreConfig --strict --target es2022 --lib es2022,dom src/stats.ts
-          PAGES=1 npx vite build
+          npm run build
           # The stats page is the front page, and the index is published beside it.
           cp dist/stats.html dist/index.html
           # A compact copy, out of WAL mode: a WAL file downloaded alone does not open read-only.

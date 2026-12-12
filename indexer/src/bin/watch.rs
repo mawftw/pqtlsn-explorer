@@ -6,8 +6,7 @@
 //! (`getProgramAccounts`), so nothing that changes between the two is lost. Each change goes into
 //! the index (`db.rs`) decoded, with the account's latest raw bytes, so it can be decoded again when
 //! a layout changes. Closed accounts are recorded too: a request account vanishes when it is closed.
-//! With `--out`, each change is also one JSON line in FILE with its raw bytes (base64), the input of
-//! `scripts/check-wasm.mjs`.
+//! With `--out`, each change is also one JSON line in FILE with its raw bytes (base64).
 
 use base64::Engine;
 use pqtlsn_explorer_indexer::db;

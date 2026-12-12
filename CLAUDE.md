@@ -3,10 +3,10 @@
 Tools built on top of [emberian/pqtlsn](https://github.com/emberian/pqtlsn)'s Solana program (sol-pqtlsn),
 the post-quantum TLS notary from the Dragon's Egg (dregg) project.
 
-1. **Indexer and history/stats service** (current focus): keeps every account change of sol-pqtlsn for good
-   and answers what a page that reads the chain live cannot: history of closed requests, seat reliability,
-   fee totals, request volume. It complements upstream's own explorer, it does not compete with it.
-2. **Our live page** (`web/`): a small view over the same decoder; secondary.
+**An indexer and a history/stats page**: it keeps every account change of sol-pqtlsn for good
+and answers what a page that reads the chain live cannot: history of closed requests, seat reliability,
+fee totals, request volume. It complements upstream's own explorer, it does not compete with it, and has no live
+view of its own (removed 2026-12-12; it was never published).
 
 Upstream has its own read-only explorer (`explorer/`, published at emberian.github.io/pqtlsn/sol/explorer/) and a
 two-sided escrow (`sol/escrow`). We do not rebuild either.
@@ -103,8 +103,7 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
     cluster.
   - Snapshots every change and backfills from transactions.
 - **Storage:** one SQLite file (`indexer/src/db.rs`), with a small read API on top. Postgres only if a VPS needs it.
-- **Frontend:** Vite + TypeScript. Live accounts are decoded in the browser with the wire crate built to wasm;
-  history comes from the API.
+- **Frontend:** Vite + TypeScript: one page, drawn from `stats.json`.
 
 ## Workflow
 

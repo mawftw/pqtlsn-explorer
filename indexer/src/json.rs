@@ -1,5 +1,4 @@
-//! An account's bytes as JSON: the one description the indexer logs and the browser shows, so both
-//! read an account the same way.
+//! An account's bytes as JSON: what `watch` and `snapshot` keep and print of it.
 
 use crate::{decode_request, decode_seat, mode_name, state_name, Seat};
 use serde_json::{json, Value};

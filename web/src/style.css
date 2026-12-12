@@ -18,9 +18,7 @@
   --line: rgba(217, 212, 231, 0.1);
   --line-strong: rgba(217, 212, 231, 0.2);
   --mint: #9fd8b4;
-  --sky: #92c1e0;
   --sand: #dfc492;
-  --lilac: #c7a5e3;
   --rose: #e39a9a;
   --display: "Gloock", "Iowan Old Style", Georgia, serif;
   --ui: "League Spartan", Futura, Avenir, sans-serif;
@@ -41,9 +39,7 @@
     --line: rgba(38, 34, 48, 0.12);
     --line-strong: rgba(38, 34, 48, 0.22);
     --mint: #23724a;
-    --sky: #23608c;
     --sand: #7e6020;
-    --lilac: #6d4694;
     --rose: #9a3b3b;
   }
 }
@@ -56,9 +52,6 @@ h1 { font-family: var(--display); font-weight: 400; font-size: clamp(30px, 4vw, 
 h2 { font-family: var(--display); font-weight: 400; font-size: 24px; margin: 36px 0 6px; }
 .sub { margin: 4px 0 0; color: var(--ink-dim); }
 .conn { display: flex; align-items: center; gap: 8px; color: var(--ink-dim); font-size: 14px; white-space: nowrap; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink-faint); }
-.dot.live { background: var(--mint); }
-.dot.down { background: var(--rose); }
 .meta { display: flex; flex-wrap: wrap; gap: 8px 24px; color: var(--ink-dim); font-size: 14px; margin: 18px 0; }
 .meta b { color: var(--ink); font-weight: 500; }
 .mono { font-family: var(--mono); font-size: 0.9em; }
@@ -75,21 +68,10 @@ td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: t
 td.mono { white-space: nowrap; }
 tbody tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: var(--card); }
-tr.closed td { color: var(--ink-faint); }
-tr.flash td { animation: flash 1.2s ease-out; }
-@keyframes flash { from { background: var(--card-2); } to { background: transparent; } }
 .addr { font-family: var(--mono); color: var(--violet); white-space: nowrap; }
 .value { font-family: var(--mono); color: var(--brass); white-space: nowrap; }
 .muted { color: var(--ink-faint); }
 .badge { display: inline-block; font-size: 12px; font-weight: 500; letter-spacing: 0.03em; padding: 2px 8px; border-radius: 5px; border: 1px solid currentColor; white-space: nowrap; }
-.s-open, .s-committed { color: var(--sky); }
-.s-released { color: var(--lilac); }
-.s-fulfilled { color: var(--mint); }
-.s-unanswered { color: var(--sand); }
-.s-no_answer, .s-expired, .s-faulted { color: var(--rose); }
-.s-closed { color: var(--ink-faint); }
-.trail { color: var(--ink-faint); font-size: 12px; margin-top: 4px; }
-.empty { color: var(--ink-faint); font-size: 14px; }
 code { font-family: var(--mono); font-size: 0.9em; color: var(--ink-dim); }
 
 /* Stats page: horizontal bar lists. One hue for a single series; outcome tones always sit beside their label. */

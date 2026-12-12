@@ -17,14 +17,11 @@ option, like upstream.
 
 ## Run it locally
 
-Needs Rust `nightly-2026-06-21`, Agave 4.0.2, Node 22, the `wasm32-unknown-unknown` target and
-`wasm-bindgen-cli` 0.2.130, and upstream checked out and built in `reference/pqtlsn` (see the comments at the
-top of `scripts/local-demo.sh`).
+Needs Rust `nightly-2026-06-21` and Node 24. To try it against a local validator instead of devnet: Agave 4.0.2, and
+upstream checked out and built in `reference/pqtlsn` (see the comments at the top of `scripts/local-demo.sh`).
 
 ```sh
-scripts/build-wasm.sh                 # the account decoder for the browser
 scripts/local-demo.sh --loop          # a local validator, with the demo running again and again
-(cd web && npm install && npm run dev) # the explorer at http://localhost:5173
 ```
 
 Stop the demo loop with Ctrl-C, then the validator with `kill "$(cat .local/demo/validator.pid)"`.
@@ -47,4 +44,4 @@ published beside the page as open data (`index.db`, SQLite), and is where a run 
 gone.
 
 Against the local demo, leave out `--rpc` and `--ws` and use `--program "$(cat .local/demo/program.id)"`. `watch --out
-FILE` also writes each change as a JSON line with its raw bytes, the input of `scripts/check-wasm.mjs`.
+FILE` also writes each change as a JSON line with its raw bytes.

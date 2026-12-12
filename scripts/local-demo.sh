@@ -40,8 +40,7 @@ echo "program $PROG  token $TOK  rpc $RPC"
 
 C=(--rpc $RPC --program "$PROG" --keypair payer.json)
 
-# Upstream's demo (at 81ccd9e) calls close_request without close_buffer first, so its last step fails
-# with IN_USE (22). Finish the flow by hand when that happens (emberian/pqtlsn#1).
+# The response buffer is closed before its request: where a run left both open, close them here.
 run_demo() {
   local out REQ
   out=$("$S" demo "${C[@]}" --token "$TOK" 2>&1) || true

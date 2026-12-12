@@ -49,7 +49,7 @@ None of these is true yet. The stats page is public, with known gaps (1.5), and 
 | 1.3 | Freshness. The page says when the chain was last read, separately from the last transaction, warns when that is over a day old, and shows how many transactions are still to be read. Until we have a host, a job on the laptop starts the workflow whenever the laptop is on | A reader can tell "nothing happened" from "we stopped looking"; for seven days, the last read is under a day old or the warning shows |
 | 1.4 | Redeploy drill, on a branch against upstream `main`: one page of steps (archive, pin, layouts, fixtures, program id), the mechanical ones scripted; seats counted per attempt, not per request; the silent event read from its new place in the wire crate; an upgrade at the same program id stops the run, and the index records which build each span of slots was decoded with | On a local validator running upstream `main`, a request whose first seat stays silent and whose second answers gives both seats the right row; a same-id upgrade is caught in a test |
 | 1.5 | Correct what the stats mix up: first the fees table, whose prover column includes the returned bond; then an address used twice. (A `SETTLE` always ends a request in the program we read; opening it again is its own instruction, `REOPEN`, done in 1.4) | A test for each case fails before the change and passes after |
-| 1.6 | Decide what happens to our own live page (decision D3) | Either removed with the code only it used, or published and working on devnet |
+| 1.6 | Our own live page, never published: upstream's explorer covers it | Removed with the code only it used |
 | 1.7 | Cut `STATUS.md` to the current state, next steps and open questions; the past is in git | Nothing in it describes finished work |
 
 ## Phase 3: which APIs can be notarized
@@ -118,8 +118,7 @@ Sizes are guesses, in working sessions.
 
 | Order | Phase | Size | Needs from the maintainer |
 |---|---|---|---|
-| 1 | 1 | 4 to 5 | D3 |
-| 2 | 4.1 | 1 to 2 | nothing |
+| 1 | 1 | 4 to 5 | 2 | 4.1 | 1 to 2 | nothing |
 | 3 | 3 | 2 | nothing |
 | 4 | 5, steps 1 and 2 | 2 | a devnet wallet with faucet SOL |
 | 5 | 5, steps 3 to 5 | 2, then upkeep | D2 |
@@ -130,7 +129,6 @@ Sizes are guesses, in working sessions.
 | | Question | Recommendation |
 |---|---|---|
 | D2 | Pay for a small server? | Decide after phase 5 step 1, when we know the size it needs |
-| D3 | Keep our own live page? | Remove it. It was never published, and upstream's explorer covers it |
 | D4 | Announce the project publicly? | After phase 3, when there is something for others to use |
 
 ## What could go wrong

@@ -48,7 +48,8 @@
         The newest 200, each with the transactions that created and settled it, so any outcome above can be checked on
         the ledger. What was asked is decoded from the creating transaction by upstream's wire crate; requests made
         with an older instruction layout show none. The address asked is shown as text, not as a link: anyone can
-        make a request for any address.
+        make a request for any address. A request's own address can be used again once it is closed: each use is a request
+        of its own here.
       </p>
       <div class="table-wrap">
         <table>
