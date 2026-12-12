@@ -212,7 +212,12 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-0. Check that a scheduled run of the workflow lands (re-enabled 2026-12-12 with the redeploy work).
+0. Check that a scheduled run of the workflow lands. As of 2026-12-12 02:30 UTC none ever has (19 hours,
+   two cron expressions, disabled and re-enabled at 01:13); manual runs all succeed. Nothing on our side
+   is wrong (default branch, active, Actions allowed, commits linked to the account, no GitHub incident):
+   GitHub runs schedules best-effort, and a new repository's first schedule can take a day or more.
+   Until it starts, start a run by hand after a session (`gh workflow run stats`). If it still has not
+   started by 2026-12-14, trigger it from outside (the VPS, once there is one, calling `workflow_dispatch`).
 1. Next, from upstream's aims (CLAUDE.md, "What upstream is for"):
    - Later: the programs built on sol-pqtlsn on devnet (escrow, feeds, sentry, lockfile).
    - Later, on a host that stays up: run an independent seat, or a published notary. dregg's horizon map
