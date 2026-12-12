@@ -297,8 +297,16 @@ Known and open:
 
 - A settlement's log can be cut short (10 KB per transaction) by noise in the same transaction, which would hide
   the program's `pqtlsn/silent` event, and so a seat's silence. Handle it with the seat work in PLAN 1.4.
-- GitHub's own protections for the repository are off (secret scanning and push protection, dependency alerts,
-  private vulnerability reports, a rule against force-pushing `main`): the maintainer's decision.
+
+Turned on for the repository the same day, with the maintainer's approval: secret scanning and push protection,
+dependency alerts, private vulnerability reports, approval before an outsider's pull request runs a workflow,
+and a ruleset on `main` against deletion and force-pushes.
+
+`scripts/security-check.py` checks all of this again, plus who has access, what outsiders sent, the last workflow
+runs, the published page, upstream's devnet program id, and known advisories for every locked crate and npm
+package. It is read-only and exits 1 when something needs a look. Tried against an old lock file, a broken login
+and all-bad answers: it reported each. The maintainer does not want to follow alerts: a scheduled Claude task runs
+the script on Mondays and Thursdays, fixes what it can in this repository, and speaks up only when it needs a decision.
 
 ## Next
 
