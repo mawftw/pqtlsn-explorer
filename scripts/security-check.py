@@ -3,7 +3,7 @@
 
     scripts/security-check.py        exit 0: all fine; 1: something needs a look
 
-Needs `gh`, logged in as the repository's owner. Checks GitHub's protections and alerts, who and what
+Needs `gh`, logged in as the repository's owner, and Python's `yaml`. Checks GitHub's protections and alerts, who and what
 has access, what outsiders sent, the workflows, the published pages and data, the program on devnet
 against the build our decoder is for, this checkout (secrets, hooks, who committed), and known advisories
 for every crate and npm package in the lock files (asked of osv.dev by public package name and version).
@@ -12,8 +12,11 @@ It grows with the project: workflows, lock files and published pages are found, 
 `coverage` reports a part of the repository that nobody has thought about here yet. A change that
 adds such a part adds its checks, and its entry in PARTS, in the same commit.
 """
-import base64, hashlib, json, re, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import base64, hashlib, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
+
+import yaml
 
 REPO = "mawftw/pqtlsn-explorer"
 OWNER = REPO.split("/")[0]
@@ -55,14 +58,71 @@ def documents(text):
     return out
 
 
+class Page(HTMLParser):
+    """What a browser would act on in a page: not what stands in a comment."""
+
+    def __init__(self, html):
+        super().__init__()
+        self.policy, self.loads, self.entry, self.inline = {}, [], [], False
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "meta" and (a.get("http-equiv") or "").lower() == "content-security-policy" and not self.loads:
+            self.policy = {p.split()[0]: " ".join(p.split()[1:]) for p in (a.get("content") or "").split(";") if p.strip()}
+        address = a.get("src") or (a.get("href") if tag == "link" else None)
+        if tag in ("script", "link", "img", "iframe") and address:
+            self.loads.append(address)
+        if tag == "script":
+            self.inline |= not a.get("src")
+            self.entry += [a["src"]] if a.get("src") and a.get("type") == "module" else []
+
+
 def page_faults(html):
-    """What a published page allows that it should not: anything from another site, or code written into it."""
-    policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]*)"', html)
-    rules = dict((p.split(None, 1) + [""])[:2] for p in (policy[1].replace("&#39;", "'") if policy else "").split(";") if p.strip())
-    faults = [] if rules.get("default-src") == "'none'" else ["no policy that starts from nothing"]
-    faults += [f"{k} {v}" for k, v in rules.items() if v not in ("'none'", "'self'")]
-    faults += ["a script written into the page"] * bool(re.search(r"<script(?![^>]*\ssrc=)", html, re.I))
-    return faults + re.findall(r"""<(?:script|link|img|iframe)\b[^>]*?(?:src|href)=["']((?:https?:)?//[^"']+)""", html, re.I)
+    """What a published page allows that it should not (anything from another site, code written into it), or lacks."""
+    page = Page(html)
+    faults = [f"the policy does not say {k} 'none'" for k in ("default-src", "base-uri", "form-action") if page.policy.get(k) != "'none'"]
+    faults += [f"{k} {v}" for k, v in page.policy.items() if v not in ("'none'", "'self'")]
+    faults += ["a script written into the page"] * page.inline + ["no script of its own: it would show nothing"] * (not page.entry)
+    return faults + [x for x in page.loads if re.match(r"\s*(\w+:|//)", x)]
+
+
+def workflow_faults(text):
+    """What a workflow file does that ours must not."""
+    w = yaml.safe_load(text)
+    on, steps = w.get(True, w.get("on")), [s for j in w["jobs"].values() for s in j.get("steps", [])]
+    faults = [f"job {n} has no time limit" for n, j in w["jobs"].items() if "timeout-minutes" not in j]
+    faults += [f"{u} is not pinned to a commit" for u in [s["uses"] for s in steps if "uses" in s] + [j["uses"] for j in w["jobs"].values() if "uses" in j] if not re.search(r"@[0-9a-f]{40}$", u)]
+    faults += ["does not start from a read-only token"] * (w.get("permissions") != {"contents": "read"})
+    faults += ["a checkout leaves its token behind" for s in steps if s.get("uses", "").startswith("actions/checkout@") and (s.get("with") or {}).get("persist-credentials") is not False]
+    faults += [f"runs on {e}: an outsider's code with our rights" for e in ("pull_request_target", "workflow_run") if e in on]
+    faults += ["uses a secret"] * ("secrets." in text)
+    for line in "\n".join(s.get("run", "") for s in steps).splitlines():
+        if re.search(r"\bnpm\s+(ci|i|install)\b", line.split("#")[0]) and "--ignore-scripts" not in line.split("#")[0]:
+            faults.append(f"runs npm's install scripts: {line.strip()}")
+    return faults
+
+
+def index_faults(raw, summary, steps):
+    """What is wrong with a published index, given the numbers published beside it."""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "index.db").write_bytes(raw)
+        db = sqlite3.connect(f"file:{d}/index.db?mode=ro", uri=True)
+        faults = ["not sound"] * (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok")
+        faults += ["in WAL mode: does not open read-only alone"] * (db.execute("PRAGMA journal_mode").fetchone()[0] != "delete")
+        n = db.execute("SELECT COUNT(*) FROM tx").fetchone()[0]
+        faults += [f"{n} transactions, the page counts {summary['transactions']}"] * (n != summary["transactions"])
+        held = dict(db.execute("SELECT name, COUNT(*) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND units IS NOT NULL GROUP BY name"))
+        faults += ["not the instructions the page counts"] * (held != {r["step"]: r["count"] for r in steps})
+        db.close()
+    return faults
+
+
+def wire_commits(manifest, lock):
+    """Every commit the wire crate is asked for and resolved to; a branch or a tag counts as one too."""
+    asked = re.findall(r"^pqtlsn-sol-wire = (.*)$", manifest, re.M)
+    got = re.findall(r'^name = "pqtlsn-sol-wire"\nversion = ".*"\nsource = "git\+https://github\.com/emberian/pqtlsn\?rev=(\w+)#(\w+)"$', lock, re.M)
+    return {(re.search(r'rev = "(\w+)"', a) or [0, f"asked as {a}"])[1] for a in asked} | ({c for pair in got for c in pair} or {"not resolved to a commit"})
 
 
 def fetch(url, data=None, raw=False):
@@ -112,17 +172,8 @@ def workflows():
         runs = (gh(f"/actions/workflows/{w}/runs?branch=main&status=completed&per_page=1") or {"workflow_runs": []})["workflow_runs"]
         check(f"last {w} run succeeded", bool(runs) and runs[0]["conclusion"] == "success", runs[0]["html_url"] if runs else "never ran")
         text = (ROOT / f).read_text()
-        loose = [u for u in re.findall(r"uses:\s*(\S+)", text) if not re.search(r"@[0-9a-f]{40}$", u)]
-        check(f"{w} pins every action to a commit", not loose, loose or "")
-        check(f"{w} starts from a read-only token", re.search(r"^permissions:\n  contents: read\n(?! )", text, re.M) is not None)
-        check(f"{w} leaves no token in the checkout", text.count("actions/checkout@") == text.count("persist-credentials: false"))
-        check(f"{w} runs no outsider's code with our rights", not re.search(r"pull_request_target|workflow_run", text))
-        check(f"{w} uses no secret", "secrets." not in text)
-        jobs = re.split(r"^  (?=\w+:\n)", text.split("\njobs:\n")[1], flags=re.M)[1:]
-        endless = [j.split(":")[0] for j in jobs if not re.search(r"^    timeout-minutes:", j, re.M)]
-        check(f"{w} gives every job a time limit", not endless, endless or "")
-        scripts = [x for x in re.findall(r"^.*\bnpm (?:ci|i|install)\b.*$", text, re.M) if "--ignore-scripts" not in x]
-        check(f"{w} runs no install script from npm", not scripts, scripts or "")
+        faults = workflow_faults(text)
+        check(f"{w} is pinned, limited in time, and has no right or secret it does not need", not faults, faults or "")
     n = gh("/actions/workflows/stats.yml/runs?event=schedule&per_page=1")["total_count"]
     print(f"info  GitHub's own schedule has fired {n} times")
 
@@ -134,10 +185,13 @@ def page():
     check("no transaction left unread", s["pending"] == 0, s["pending"] or "")
     pages = [""] + [f.removeprefix("web/public/") for f in TRACKED if f.startswith("web/public/") and f.endswith(".html")]
     for p in pages:
-        faults = page_faults(fetch(f"{SITE}/{p}"))
+        html = fetch(f"{SITE}/{p}")
+        faults = page_faults(html)
         if p.startswith("archive/"):  # frozen as it was built, when the page still wrote its styles inline
             faults = [x for x in faults if x != "style-src 'self' 'unsafe-inline'"]
         check(f"/{p} loads and runs only our own files", not faults, faults or "")
+        for x in Page(html).loads if not faults else []:
+            fetch(urllib.parse.urljoin(f"{SITE}/{p}", x), raw=True)  # raises if it is not there
     doc = fetch("https://raw.githubusercontent.com/emberian/pqtlsn/main/sol/DEVNET.md")
     m = re.search(r"^\| sol-pqtlsn \|.*?([1-9A-HJ-NP-Za-km-z]{32,44})", doc, re.M)
     check("upstream's devnet program is the one we read", bool(m) and m[1] == s["program"], m[1] if m else "not found in DEVNET.md")
@@ -145,15 +199,11 @@ def page():
 
 def data():
     """The open data: what a reader downloads is whole, and is what the page says."""
-    s = json.loads(fetch(f"{SITE}/stats.json"))["summary"]
-    with tempfile.NamedTemporaryFile(suffix=".db") as f:
-        f.write(fetch(f"{SITE}/index.db", raw=True))
-        f.flush()
-        db = sqlite3.connect(f"file:{f.name}?mode=ro", uri=True)
-        check("the published index is sound", db.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
-        n = db.execute("SELECT COUNT(*) FROM tx").fetchone()[0]
-        check("the published index holds what the page counts", n == s["transactions"], f"{n} and {s['transactions']}" if n != s["transactions"] else "")
-        db.close()
+    s, raw = json.loads(fetch(f"{SITE}/stats.json")), fetch(f"{SITE}/index.db", raw=True)
+    faults = index_faults(raw, s["summary"], s["steps"])
+    said = fetch(f"{SITE}/index.db.sha256").split()[0]
+    faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != said)
+    check("the published index is whole, and what the page was drawn from", not faults, faults or "")
     frozen = [f for f in TRACKED if f.startswith("web/public/archive/")]
     changed = [f for f in frozen if hashlib.sha256(fetch(f"{SITE}/{f.removeprefix('web/public/')}", raw=True)).digest() != hashlib.sha256((ROOT / f).read_bytes()).digest()]
     check(f"the archive's {len(frozen)} files are published as committed", not changed, changed or "")
@@ -162,7 +212,7 @@ def data():
 def program():
     """The decoder is for the build that runs: read with another, every number could be wrong."""
     d = json.loads((ROOT / "indexer/deployment.json").read_text())
-    revs = {d["rev"], json.loads((ROOT / "indexer/layouts.json").read_text())["rev"], *re.findall(r'pqtlsn-sol-wire = \{[^}]*rev = "(\w+)"', (ROOT / "indexer/Cargo.toml").read_text())}
+    revs = {d["rev"], json.loads((ROOT / "indexer/layouts.json").read_text())["rev"]} | wire_commits((ROOT / "indexer/Cargo.toml").read_text(), (ROOT / "Cargo.lock").read_text())
     check("the decoder, its layouts and the deployment are of one commit", len(revs) == 1, revs if len(revs) > 1 else "")
 
     def account(address, **how):
@@ -170,19 +220,23 @@ def program():
         return a["result"]["value"] and a["result"]["value"]["data"]
 
     head = account(d["program"], encoding="jsonParsed")
-    state = head and account(head["parsed"]["info"]["programData"], encoding="base64", dataSlice={"offset": 4, "length": 8})
-    slot = int.from_bytes(base64.b64decode(state[0]), "little") if state else None
-    check("devnet runs the build we decode", slot == d["deploy_slot"], "" if slot == d["deploy_slot"] else f"deployed at slot {slot or 'none: closed'}, ours is of {d['deploy_slot']}: docs/REDEPLOY.md")
+    state = head and account(head["parsed"]["info"]["programData"], encoding="base64")
+    b = base64.b64decode(state[0]) if state else b""
+    # 45 bytes of the loader's own (the slot at 4), then the executable.
+    slot, digest = int.from_bytes(b[4:12], "little"), hashlib.sha256(b[45:]).hexdigest()
+    check("devnet runs the build we decode", (slot, digest) == (d["deploy_slot"], d["sha256"]), "" if (slot, digest) == (d["deploy_slot"], d["sha256"]) else f"deployed at slot {slot or 'none: closed'} with SHA-256 {digest}, ours is of {d['deploy_slot']}: docs/REDEPLOY.md")
 
 
 def checkout():
     """This checkout: the hooks run, nothing committed holds a secret, and every commit is under the public name."""
     git = lambda *a: subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True).stdout
-    check("the privacy hooks are on", git("config", "core.hooksPath").strip() == ".githooks")
+    hooks = all(os.access(ROOT / ".githooks" / h, os.X_OK) for h in ("pre-commit", "commit-msg", "scan-secrets.sh"))
+    check("the privacy hooks are on", hooks and git("config", "core.hooksPath").strip() == ".githooks")
     found = [f for f in TRACKED if not f.endswith(".db") and f != ".githooks/scan-secrets.sh" and subprocess.run([ROOT / ".githooks/scan-secrets.sh", ROOT / f], cwd=ROOT, capture_output=True).returncode]
     check("no secret or personal data in the files", not found, found or "")
-    strange = {e for e in git("log", "--all", "--format=%ae%n%ce").split() if not e.endswith(f"+{OWNER}@users.noreply.github.com")}
-    check("every commit is under the public name", not strange, f"{len(strange)} other address(es)" if strange else "")
+    who = {tuple(x.split("\t")) for x in git("log", "--all", "--format=%an%x09%ae%n%cn%x09%ce").splitlines()}
+    strange = [x for x in who if x[0] != OWNER or not x[1].endswith(f"+{OWNER}@users.noreply.github.com")]
+    check("every commit is under the public name", bool(who) and not strange, f"{len(strange)} other name(s) or address(es)" if strange else "")
 
 
 def advisories():
@@ -215,10 +269,11 @@ def coverage():
     check("nothing of ours listens on the network", not listens, listens or "")
 
 
-for part in (protections, access, alerts, workflows, page, data, program, checkout, advisories, coverage):
-    try:
-        part()
-    except Exception as e:  # a check that cannot run is something to look at, not a pass
-        check(f"{part.__name__} could not be checked", False, f"{type(e).__name__}: {e}")
-print("all fine" if not bad else f"{bad} to look at")
-sys.exit(bool(bad))
+if __name__ == "__main__":
+    for part in (protections, access, alerts, workflows, page, data, program, checkout, advisories, coverage):
+        try:
+            part()
+        except Exception as e:  # a check that cannot run is something to look at, not a pass
+            check(f"{part.__name__} could not be checked", False, f"{type(e).__name__}: {e}")
+    print("all fine" if not bad else f"{bad} to look at")
+    sys.exit(bool(bad))

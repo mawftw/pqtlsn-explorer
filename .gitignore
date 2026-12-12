@@ -28,7 +28,6 @@ reference/
 target/
 node_modules/
 dist/
-pkg/
 
 # os/editor
 .DS_Store

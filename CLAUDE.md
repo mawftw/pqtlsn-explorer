@@ -3,7 +3,7 @@
 Tools built on top of [emberian/pqtlsn](https://github.com/emberian/pqtlsn)'s Solana program (sol-pqtlsn),
 the post-quantum TLS notary from the Dragon's Egg (dregg) project.
 
-**An indexer and a history/stats page**: it keeps every account change of sol-pqtlsn for good
+**An indexer and a history/stats page**: it keeps every transaction that called sol-pqtlsn for good
 and answers what a page that reads the chain live cannot: history of closed requests, seat reliability,
 fee totals, request volume. It complements upstream's own explorer, it does not compete with it, and has no live
 view of its own (removed 2026-12-12; it was never published).
@@ -84,7 +84,7 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
 - Deployed on **devnet** since 2026-12-10 (`sol/DEVNET.md`). Devnet program ids are not stable: they are
   redeployed or closed whenever the code moves. Read the current id from `sol/DEVNET.md`. Not on mainnet.
 - Account layouts move fast. Since `9846e74` the wire crate (now `sol/wire` in upstream's `sol` workspace)
-  reads only the current layouts (`request::is_request`, `PQSLREQD`); retired ones were dropped upstream.
+  reads only the current layouts (`request::is_request`, `PQSLREQF` at `1b44a7f`); retired ones were dropped upstream.
   Pin the commit devnet is built from (`sol/DEVNET.md`), not `main`. A redeploy gets new ids: follow
   `docs/REDEPLOY.md`. We read the program that runs and archive no earlier one.
 - Events: `pqtlsn/seat`, `pqtlsn/unreleased` (until `1b44a7f` it was `pqtlsn/silent`) and `pqtlsn/request`, below.

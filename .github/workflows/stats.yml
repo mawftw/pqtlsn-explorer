@@ -65,12 +65,16 @@ jobs:
             echo "nothing published yet: reading the history from the start"; exit 0
           elif [ "$code" != 200 ]; then
             echo "::error::$SITE/stats.json answered '$code'; not starting over"; exit 1
-          elif [ "$(jq -r .summary.program published.json)" != "$PROGRAM" ]; then
+          fi
+          # An answer that names no program is not one of ours: do not take it for another program's.
+          published=$(jq -er '.summary.program | select(test("^[1-9A-HJ-NP-Za-km-z]{32,44}$"))' published.json)
+          if [ "$published" != "$PROGRAM" ]; then
             echo "the published index is of another program: reading the history of $PROGRAM from the start"; exit 0
           fi
           curl -fsSL --retry 3 -o published.db "$SITE/index.db"
-          # The whole file is sound, and holds at least what the page was built from. Only then is it
-          # named index.db: a file of that name is cached even when a later step fails.
+          # The file is the one its checksum names, sound, and holds at least what the page was built from.
+          # Only then is it named index.db: a file of that name is cached even when a later step fails.
+          echo "$(curl -fsSL --retry 3 "$SITE/index.db.sha256" | cut -c1-64)  published.db" | sha256sum -c -
           [ "$(sqlite3 published.db 'PRAGMA integrity_check')" = ok ]
           [ "$(sqlite3 published.db 'SELECT COUNT(*) FROM tx')" -ge "$(jq .summary.transactions published.json)" ]
           mv published.db index.db
@@ -111,7 +115,10 @@ jobs:
           # A compact copy, out of WAL mode: a WAL file downloaded alone does not open read-only.
           sqlite3 ../index.db "VACUUM INTO 'dist/index.db'"
           [ "$(sqlite3 -readonly dist/index.db 'PRAGMA integrity_check')" = ok ]
-          [ "$(sqlite3 -readonly dist/index.db 'SELECT COUNT(*) FROM tx')" = "$(sqlite3 ../index.db 'SELECT COUNT(*) FROM tx')" ]
+          for t in tx ix token_change unreleased; do
+            [ "$(sqlite3 -readonly dist/index.db "SELECT COUNT(*) FROM $t")" = "$(sqlite3 ../index.db "SELECT COUNT(*) FROM $t")" ]
+          done
+          (cd dist && sha256sum index.db > index.db.sha256)
       - name: Refuse to publish local paths
         run: |
           # Only the files we build: stats.json and index.db hold chain data, which anyone can write

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""The security check must notice what it is there to notice: each of its readers gets a good input, which must pass,
+and the same one broken, which must not. Offline."""
+import importlib.util, os, sqlite3, subprocess, sys, tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("check", ROOT / "scripts/security-check.py")
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+failed = 0
+
+
+def expect(name, good, reader, text, breaks):
+    """`reader` finds nothing in `text`, and something once any of `breaks` (old, new) is applied."""
+    global failed
+    for what, found in [("as it is", reader(text) == good)] + [(f"{old!r} -> {new!r}", text.count(old) > 0 and reader(text.replace(old, new)) != good) for old, new in breaks]:
+        failed += not found
+        print(f"{'ok  ' if found else 'FAIL'}  {name}: {what[:110]}")
+
+
+META = """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; base-uri 'none'; form-action 'none'">"""
+SCRIPT = '<script type="module" src="./a.js"></script>'
+expect("page", [], c.page_faults, f"<html><head>{META}{SCRIPT}</head><body><p>x</p></body></html>", [
+    (META, f"<!-- {META} -->"), (META + SCRIPT, SCRIPT + META), ("base-uri 'none'; ", ""), ("; form-action 'none'", ""), ("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
+    (SCRIPT, ""), (SCRIPT, f"<!-- {SCRIPT} -->"), ("<p>x</p>", "<script>1</script>"), ("<p>x</p>", '<img src="//example.org/x">'), ("./a.js", "https://example.org/a.js"),
+])
+
+for f in ("stats.yml", "ci.yml"):
+    text = (ROOT / ".github/workflows" / f).read_text()
+    expect(f, [], c.workflow_faults, text, [
+        ("          persist-credentials: false", "          # persist-credentials: false"), ("npm ci --ignore-scripts", "npm ci # --ignore-scripts"),
+        ("    timeout-minutes: 30\n" if f == "ci.yml" else "    timeout-minutes: 15\n", ""), ("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7"),
+        ("permissions:\n  contents: read", "permissions:\n  contents: write"), ("\non:\n", "\non:\n  pull_request_target:\n"), ("runs-on: ubuntu-latest", "runs-on: ubuntu-latest\n    env: {A: '${{ secrets.A }}'}"),
+    ])
+expect("a job's name", [], c.workflow_faults, "permissions: {contents: read}\non: push\njobs:\n  build-page:\n    timeout-minutes: 1\n    steps: []\n", [("    timeout-minutes: 1\n", "")])
+
+MANIFEST = 'pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "aaa" }\n'
+LOCK = 'name = "pqtlsn-sol-wire"\nversion = "0.1.0"\nsource = "git+https://github.com/emberian/pqtlsn?rev=aaa#aaa"\n'
+expect("wire crate", {"aaa"}, lambda t: c.wire_commits(*t.split("---\n")), f"{MANIFEST}---\n{LOCK}", [('rev = "aaa"', 'branch = "main"'), ("?rev=aaa", "?branch=main"), ("#aaa", "#bbb"), ("emberian/pqtlsn?", "someone/pqtlsn?")])
+
+
+def index(script):
+    with tempfile.TemporaryDirectory() as d:
+        db = sqlite3.connect(f"{d}/i.db")
+        db.executescript("CREATE TABLE tx (id INTEGER PRIMARY KEY, ok); CREATE TABLE ix (tx, name, units); INSERT INTO tx VALUES (1, 1), (2, 1), (3, 0); INSERT INTO ix VALUES (1, 'OPEN', 5), (2, 'OPEN', 6), (3, 'OPEN', 7);" + script)
+        db.close()
+        return c.index_faults(Path(f"{d}/i.db").read_bytes(), {"transactions": 3}, [{"step": "OPEN", "count": 2}])
+
+
+expect("index", [], index, "SELECT 1;", [("SELECT 1", "DELETE FROM ix"), ("SELECT 1", "DELETE FROM tx WHERE id = 3"), ("SELECT 1", "UPDATE ix SET name = 'SEAL' WHERE tx = 1"), ("SELECT 1", "PRAGMA journal_mode = WAL")])
+
+# The step that starts from the published index, with a web of our own behind `curl`.
+step = next(s["run"] for s in c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"] if s.get("name", "").startswith("Without a cached index"))
+OURS = "aQTLjz5u3FJMd2y1qZiMadaHktSoXUfqzrMCMX7cQwS"
+
+
+def restore(case):
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        db = sqlite3.connect(d / "web.db")
+        db.executescript("CREATE TABLE tx (id); INSERT INTO tx VALUES (1), (2);")
+        db.close()
+        digest = c.hashlib.sha256((d / "web.db").read_bytes()).hexdigest()
+        code, stats, named = {"ours": (200, f'{{"summary":{{"program":"{OURS}","transactions":2}}}}', digest), "nothing yet": (404, "x", ""), "another's": (200, f'{{"summary":{{"program":"{OURS[:-1]}T","transactions":2}}}}', digest),
+                              "down": (503, "x", ""), "empty": (200, "{}", digest), "not JSON": (200, "<html>", digest), "odd program": (200, '{"summary":{"program":"null"}}', digest),
+                              "shorter": (200, f'{{"summary":{{"program":"{OURS}","transactions":3}}}}', digest), "other bytes": (200, f'{{"summary":{{"program":"{OURS}","transactions":2}}}}', "0" * 64)}[case]
+        (d / "web.stats").write_text(stats)
+        (d / "curl").write_text(f'''#!/bin/bash
+case "$*" in
+  *stats.json*) cp web.stats published.json; printf {code} ;;
+  *sha256*) echo "{named}  index.db" ;;
+  *index.db*) cp web.db published.db ;;
+esac
+''')
+        (d / "curl").chmod(0o755)
+        ran = subprocess.run(["bash", "-e", "-c", step], cwd=d, env={"PATH": f"{d}:{os.environ['PATH']}", "SITE": "https://site", "PROGRAM": OURS}, capture_output=True).returncode
+        return "stops" if ran else "goes on from it" if (d / "index.db").exists() else "reads from the start"
+
+
+for case, want in {"ours": "goes on from it", "nothing yet": "reads from the start", "another's": "reads from the start"}.items():
+    expect(f"start from the published index, {case}", want, restore, case, [])
+for case in ("down", "empty", "not JSON", "odd program", "shorter", "other bytes"):
+    expect(f"start from the published index, {case}", "stops", restore, case, [])
+
+print("all noticed" if not failed else f"{failed} failed")
+sys.exit(bool(failed))

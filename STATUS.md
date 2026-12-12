@@ -14,8 +14,10 @@ The current state, what is next, and what is open. What was done before is in gi
 - Compared with upstream's explorer the same evening: requests `ELdVQyhV…` (reopened), `hMaJVDnZ…` (pool), `Hqk3UQLk…`
   and `9j1ENHH8…` (expired) have the same seat, fees, outcome and settling transaction in both.
 - An earlier deployment, `6XuB9…`, stays published as it was, with its index. No more are archived (2026-12-12).
-- Plan: phase 1 is done but for 1.3's seven-day check (to 2026-12-19) and a review by Codex, which is next. Then 4.1.
-- The page and the workflows are built with Node 24. The live page and its wasm decoder are gone (1.6).
+- Plan: phase 1 is done but for 1.3's seven-day check (to 2026-12-19); Codex reviewed it on 2026-12-12 and what it found
+  right is corrected. Next is 4.1.
+- The executable on the chain has the SHA-256 that upstream's `sol/DEVNET.md` gives for `1b44a7f` (checked 2026-12-12, and
+  by `scripts/security-check.py` from now on).
 
 ## How it stays current
 
@@ -25,13 +27,15 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 
 ## Known limits
 
-- The conclusion of a released request (fulfilled, unanswered, no answer, faulted) is in the program's `pqtlsn/request`
-  event, which the index does not read yet (plan 4.1).
+- The conclusion of a request (fulfilled, unanswered, no answer, faulted, or a sealed one's) is in the program's
+  `pqtlsn/request` event. `ledger.rs` reads it; the index does not keep it yet (plan 4.1).
 - Two requests at one address are told apart by the `CloseRequest` between them. While that transaction is still `pending`
   they show as one.
 - An attested seat's registration shows as `tag 37` to `tag 45`: twenty instructions so far.
-- The fees table trusts that the parties of a settlement send each other nothing else in that transaction.
-- A transaction read late sorts after those of its own slot.
+- Token and SOL amounts are whole-transaction balance changes. A settlement whose escrow moved for another reason in the
+  same transaction is left out of the fees; a cost shared by several requests is split evenly between them. The fees table
+  trusts that the parties of a settlement send each other nothing else in that transaction.
+- An uploaded buffer that no request took is in no request's costs.
 - `backfill` stops paging at the first signature it has. A hole left before the `pending` table existed would not be
   found; the check would be to compare the endpoint's signature count with `tx`.
 - `watch` keeps only the first of two changes of one account in one slot, and subscribes at `confirmed` without handling

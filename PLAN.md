@@ -14,7 +14,7 @@ We will know it works when:
 2. someone other than us relies on our data or our seat;
 3. what we publish stays right through upstream's next redeploy, without a day of repair.
 
-None of these is true yet. The stats page is public, with known gaps (1.5), and we know of no one using it.
+None of these is true yet. The stats page is public, and we know of no one using it.
 
 ## What we do not do
 
@@ -31,8 +31,6 @@ None of these is true yet. The stats page is public, with known gaps (1.5), and 
 | pqtlsn's design asks a reader who needs more than one trust root to combine seats of different operators | A seat run by someone else is useful (5) |
 | A seat can ask a fee of 0, and then needs devnet SOL but no test DREGG | We can start without asking anyone for tokens (5) |
 | GitHub runs our hourly schedule rarely (once by 2026-12-12) | The page is mostly as fresh as our last manual run (1.3) |
-| The published `index.db` files are in WAL mode: downloaded alone, they do not open read-only (`sqlite3 -readonly`, Python `mode=ro`) unless the reader knows to add `immutable=1` | The open data is harder to use than we say (1.2) |
-| The workflow notices a new program id, but not an upgrade at the same id | We could decode with the wrong layouts and not know (1.4) |
 
 ## Ways we could go, and the choice
 
@@ -118,7 +116,8 @@ Sizes are guesses, in working sessions.
 
 | Order | Phase | Size | Needs from the maintainer |
 |---|---|---|---|
-| 1 | 1 | 4 to 5 | 2 | 4.1 | 1 to 2 | nothing |
+| 1 | 1 (done but for 1.3's seven days) | 4 to 5 | nothing |
+| 2 | 4.1 | 1 to 2 | nothing |
 | 3 | 3 | 2 | nothing |
 | 4 | 5, steps 1 and 2 | 2 | a devnet wallet with faucet SOL |
 | 5 | 5, steps 3 to 5 | 2, then upkeep | D2 |

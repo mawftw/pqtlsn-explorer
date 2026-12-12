@@ -19,11 +19,13 @@ published for the new program, the old one's index is gone from it. `6XuB9…`, 
 
    What no longer compiles or passes is what changed.
 2. **Name the deployment.** In `indexer/deployment.json`: the new `program`, the pinned commit as `rev` (`backfill`
-   refuses to run when the decoder is of another), and its `deploy_slot`, the "Last Deployed In Slot" of
+   refuses to run when the decoder is of another), its `deploy_slot`, the "Last Deployed In Slot" of
 
    ```sh
    solana program show <new program> --url https://api.devnet.solana.com
    ```
+
+   and the executable's `sha256`, as `sol/DEVNET.md` gives it. `scripts/security-check.py` compares both with the chain.
 3. **Replace the test fixtures** (`indexer/tests/fixtures/`) with transactions of the new program, saved from
    `getTransaction` at `finalized`: a settlement alone in its transaction, a creation by a pool request and one its
    requester proves, and all of a request that was reopened because its first seat did not release. Update the program id,

@@ -1,7 +1,7 @@
 # pqtlsn-explorer
 
 A lasting index and stats for [sol-pqtlsn](https://github.com/emberian/pqtlsn), the post-quantum TLS notary
-on Solana: every request and seat change kept for good, and what that history says (request volume, how
+on Solana: every transaction that called the program, kept for good, and what that history says (request volume, how
 requests ended, how often each seat released what was sealed under it, fees paid at settlement).
 
 This is an independent community project, not part of pqtlsn and not run by its author. It complements
@@ -17,14 +17,7 @@ option, like upstream.
 
 ## Run it locally
 
-Needs Rust `nightly-2026-06-21` and Node 24. To try it against a local validator instead of devnet: Agave 4.0.2, and
-upstream checked out and built in `reference/pqtlsn` (see the comments at the top of `scripts/local-demo.sh`).
-
-```sh
-scripts/local-demo.sh --loop          # a local validator, with the demo running again and again
-```
-
-Stop the demo loop with Ctrl-C, then the validator with `kill "$(cat .local/demo/validator.pid)"`.
+Needs Rust `nightly-2026-06-21` and Node 24.
 
 The index is one SQLite file. `backfill` reads a program's past from the ledger into it (every
 transaction that called it; a rerun only adds new ones), `watch` adds every account change as it
@@ -40,8 +33,9 @@ cargo run --release -p pqtlsn-explorer-indexer --bin stats -- --db .local/devnet
 `stats --json > web/public/stats.json` writes the same numbers for the stats page (`web/stats.html`, served by
 `npm run dev` at http://localhost:5173/stats.html). `.github/workflows/stats.yml` runs `backfill` and `stats` on
 GitHub Actions and publishes that page to GitHub Pages, so it needs no machine of ours to stay current. The index itself is
-published beside the page as open data (`index.db`, SQLite), and is where a run starts if the Actions cache is
+published beside the page as open data (`index.db`, SQLite, with its SHA-256 in `index.db.sha256`), and is where a run starts if the Actions cache is
 gone.
 
-Against the local demo, leave out `--rpc` and `--ws` and use `--program "$(cat .local/demo/program.id)"`. `watch --out
+Against a validator of your own (upstream's `docs/BUILDING.md`: `pqtlsn-sol local up`), leave out `--rpc` and `--ws` and
+give the program id it prints. `watch --out
 FILE` also writes each change as a JSON line with its raw bytes.
