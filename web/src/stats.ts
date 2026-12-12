@@ -7,6 +7,7 @@ interface Stats {
   outcomes: Row[];
   requests: Row[];
   seats: Row[];
+  owners: Row[];
   seat_days: Row[];
   fees: Row[];
   costs: Row[];
@@ -46,6 +47,13 @@ function bars(target: HTMLElement, items: { label: string; value: number; text: 
       ),
     ),
   );
+}
+
+/** A share as a bar: green from 95%, amber from 50%, red below; a dash when there is nothing to share. */
+function rate(part: number, whole: number): Node {
+  if (whole === 0) return el("span", { class: "muted" }, "—");
+  const r = (part * 100) / whole;
+  return el("span", { class: "rate" }, el("span", { class: "bar-track" }, el("span", { class: `bar ${r >= 95 ? "good" : r >= 50 ? "warn" : "bad"}`, style: `width:${r}%` })), el("span", { class: "bar-value" }, `${fmt(r)}%`));
 }
 
 /** A transaction, shortened, linking to the cluster's explorer. */
@@ -122,19 +130,29 @@ function draw(s: Stats) {
   $("seats").replaceChildren(
     ...s.seats.map((r) => {
       const [sealed, rel] = [num(r.sealed), num(r.released)];
-      const rate = (rel * 100) / Math.max(1, sealed);
       return el(
         "tr",
         {},
         el("td", {}, addr(r.seat)),
         el("td", {}, addr(r.owner)),
         el("td", { class: "num" }, `${rel} of ${sealed}`),
-        el(
-          "td",
-          { class: "wide" },
-          el("span", { class: "rate" }, el("span", { class: "bar-track" }, el("span", { class: `bar ${rate >= 95 ? "good" : rate >= 50 ? "warn" : "bad"}`, style: `width:${rate}%` })), el("span", { class: "bar-value" }, `${fmt(rate)}%`)),
-        ),
+        el("td", { class: "wide" }, rate(rel, sealed)),
         el("td", {}, strip(r.seat)),
+      );
+    }),
+  );
+
+  $("owners").replaceChildren(
+    ...s.owners.map((r) => {
+      const [answered, rel] = [num(r.answered), num(r.released)];
+      return el(
+        "tr",
+        {},
+        el("td", {}, addr(r.owner)),
+        el("td", { class: "num" }, fmt(num(r.seats))),
+        el("td", { class: "num" }, fmt(num(r.seats_answering))),
+        el("td", { class: "num" }, `${rel} of ${answered}`),
+        el("td", { class: "wide" }, rate(rel, answered)),
       );
     }),
   );

@@ -78,13 +78,31 @@ FROM req r ORDER BY r.created IS NULL, r.created DESC LIMIT 200
 /// Of the settled requests the seat answered for (it released, or the program logged it silent),
 /// how many it released. The owner comes
 /// from the seat's own (successful) CREATE_SEAT: anyone can send a failing one that names it.
+/// Each seat's owner: the account that created it (a successful CreateSeat; a failed one can name any
+/// seat). An owner key is what the ledger shows; one operator may hold several.
+const OWNER_OF: &str = "
+SELECT seat, MAX(json_extract(accounts, '$.owner')) AS owner
+FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'CREATE_SEAT' GROUP BY seat
+";
+
 const SEATS: &str = "
-WITH owners AS (SELECT seat, MAX(json_extract(accounts, '$.owner')) AS owner
-                FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'CREATE_SEAT' GROUP BY seat)
 SELECT req.seat AS seat, owners.owner AS owner, COUNT(*) AS sealed, SUM(released) AS released
 FROM req LEFT JOIN owners ON owners.seat = req.seat
 WHERE settled AND (released OR silent) AND req.seat IS NOT NULL
 GROUP BY req.seat ORDER BY 3 DESC, 1
+";
+
+/// Seats grouped by owner: how many it created, how many answered a request, and their combined
+/// record (as in SEATS). Upstream's trust model: combining seats helps only across operators.
+const OWNERS: &str = "
+WITH answered AS (
+    SELECT seat, COUNT(*) AS n, SUM(released) AS released FROM req
+    WHERE settled AND (released OR silent) AND seat IS NOT NULL GROUP BY seat
+)
+SELECT o.owner AS owner, COUNT(*) AS seats, COUNT(a.seat) AS seats_answering,
+       COALESCE(SUM(a.n), 0) AS answered, COALESCE(SUM(a.released), 0) AS released
+FROM owners o LEFT JOIN answered a ON a.seat = o.seat
+GROUP BY o.owner ORDER BY 2 DESC, 4 DESC, 1
 ";
 
 /// Each seat's last 30 days (counted back from the newest transaction), by the day a request
@@ -182,6 +200,7 @@ fn run() -> Res<()> {
             "outcomes" => println!("How requests ended"),
             "requests" => println!("Newest requests (up to 200)"),
             "seats" => println!("Seats: of the settled requests the seat answered for, how many it released (the rest the program logged as silent)"),
+            "owners" => println!("Seats by owner (the key that created them; one operator may hold several): seats, seats that answered a request, released of the settled requests they answered"),
             "seat_days" => println!("Seats by day (last 30 days): released / left silent"),
             "fees" => println!("Fees paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
@@ -205,6 +224,14 @@ fn run() -> Res<()> {
                     let owner = g("owner").as_str().unwrap_or("?").to_string();
                     println!("  {}  owner {owner}  {released}/{sealed} released ({:.0}%)", text(&g("seat")), released * 100.0 / sealed.max(1.0));
                 }
+                "owners" => println!(
+                    "  {}  {:>3} seats, {:>3} answering  {}/{} released",
+                    text(&g("owner")),
+                    int(&g("seats")),
+                    int(&g("seats_answering")),
+                    int(&g("released")),
+                    int(&g("answered"))
+                ),
                 "seat_days" => println!("  {}  {}  {} / {}", text(&g("seat")), text(&g("day")), int(&g("released")), int(&g("silent"))),
                 "fees" => {
                     let units = num(&g("amount")) / 10f64.powf(num(&g("decimals")));
@@ -230,10 +257,10 @@ type Rows = Vec<Map<String, Value>>;
 
 /// The summary and every section, each a list of rows.
 fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)>)> {
-    db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}")).map_err(|e| e.to_string())?;
+    db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}; CREATE TEMP VIEW IF NOT EXISTS owners AS {OWNER_OF}")).map_err(|e| e.to_string())?;
     let summary = rows(db, SUMMARY)?.into_iter().next().unwrap_or_default();
     let mut sections = Vec::new();
-    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("seat_days", SEAT_DAYS), ("fees", FEES), ("costs", COSTS), ("steps", STEPS)] {
+    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("owners", OWNERS), ("seat_days", SEAT_DAYS), ("fees", FEES), ("costs", COSTS), ("steps", STEPS)] {
         sections.push((name, rows(db, sql)?));
     }
     Ok((summary, sections))
@@ -378,6 +405,42 @@ mod tests {
         let role = |name: &str| section(&s, "costs").iter().find(|r| r["role"] == json!(name)).unwrap().clone();
         assert_eq!(role("someone else")["requests"], json!(5));
         assert_eq!(role("requester")["requests"], json!(4));
+    }
+
+    /// Seats grouped by the owner that created them: a seat with no answered request still counts as
+    /// the owner's, and a failed CreateSeat naming someone else's seat changes nothing.
+    #[test]
+    fn owners_group_their_seats_and_the_seats_record() {
+        let mut db = db::open(":memory:").unwrap();
+        let mut n = 0;
+        let mut step = |db: &mut Connection, ok: bool, name: &str, acc: &[(&str, &str)]| {
+            n += 1;
+            tx(db, n, ok, "x", name, acc, &[]);
+        };
+        step(&mut db, true, "CREATE_SEAT", &[("owner", "op"), ("seat", "S")]);
+        step(&mut db, true, "CREATE_SEAT", &[("owner", "op"), ("seat", "T")]);
+        step(&mut db, true, "CREATE_SEAT", &[("owner", "solo"), ("seat", "U")]);
+        step(&mut db, false, "CREATE_SEAT", &[("owner", "evil"), ("seat", "S")]);
+        // S answers A (released) and B (silent); U answers C (released); nobody asks T.
+        for (r, seat) in [("A", "S"), ("B", "S"), ("C", "U")] {
+            step(&mut db, true, "CREATE_REQUEST", &[("request", r), ("seat", seat)]);
+            step(&mut db, true, "COMMIT", &[("request", r), ("seat", seat)]);
+            step(&mut db, true, "SEAL", &[("request", r)]);
+        }
+        step(&mut db, true, "RELEASE", &[("request", "A"), ("seat", "S")]);
+        step(&mut db, true, "RELEASE", &[("request", "C"), ("seat", "U")]);
+        step(&mut db, true, "SETTLE", &[("request", "A"), ("seat", "S")]);
+        step(&mut db, true, "SETTLE", &[("request", "B"), ("seat", "S"), ("silent", "S")]);
+        step(&mut db, true, "SETTLE", &[("request", "C"), ("seat", "U")]);
+
+        let (_, s) = compute(&db).unwrap();
+        let owners = section(&s, "owners");
+        let row = |o: &str| owners.iter().find(|r| r["owner"] == json!(o)).map(|r| (r["seats"].clone(), r["seats_answering"].clone(), r["answered"].clone(), r["released"].clone()));
+        assert_eq!(owners.len(), 2);
+        assert_eq!(owners[0]["owner"], json!("op"), "most seats first");
+        assert_eq!(row("op"), Some((json!(2), json!(1), json!(2), json!(1))));
+        assert_eq!(row("solo"), Some((json!(1), json!(1), json!(1), json!(1))));
+        assert_eq!(row("evil"), None);
     }
 
     /// A token account that fills two roles in one settlement cannot be split, and is left out.

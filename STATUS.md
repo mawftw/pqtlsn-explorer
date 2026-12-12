@@ -149,6 +149,18 @@ _Last updated: 2026-12-10_
 - **Elsewhere.** Only `dregg-winter-workshop` (panzk sem_vm, dsig-binfield) and `dsig-v2` moved; nothing
   else on Solana.
 
+## Seats by owner, 2026-12-12
+
+- `stats` section `owners` and a "Seats by owner" table on the page: per owner key (the account that
+  created the seat, from a successful `CreateSeat`), its seats, how many answered a request, and their
+  combined released / answered. The page says what it cannot: one operator may hold several keys, so
+  different owners do not prove different operators. Tested (`owners_group_their_seats_and_the_seats_record`).
+- Devnet now: 13 seats, 5 owners; one owner (`HM8C…THS1`) holds 9 seats, 6 of them answered, 6 of 6
+  released. The archive: 37 seats, 27 owners, two hold 5 each and never answered.
+- Seen across the two deployments: owners `4L2m…RwBo` and `CKtG…4yRu` ran seats on both; `4zrxtw…` is
+  upstream's deployer key (`sol/DEVNET.md`). Linking owners across deployments is possible from the archive;
+  not shown yet.
+
 ## Followed the redeploy, 2026-12-12
 
 - The old deployment (`6XuB9…`) is frozen under `web/public/archive/6XuB9…/`: its index read to the
@@ -189,9 +201,6 @@ _Last updated: 2026-12-10_
 
 0. Check that a scheduled run of the workflow lands (re-enabled 2026-12-12 with the redeploy work).
 1. Next, from upstream's aims (CLAUDE.md, "What upstream is for"):
-   - **Operators.** Group seats by their owner: on devnet 37 seats have 27 owners, one owner runs 5.
-     Upstream's trust model says combining seats helps only across different operators, and its docs
-     list a seat-to-operator map as missing. Show, per owner, its seats and their combined record.
    - **Provers.** Per prover (the `COMMIT` submitter; 8 on devnet): requests served, fees earned, SOL
      spent. Upstream lists "aggregation over several provers" as missing.
    - Later: the programs built on sol-pqtlsn on devnet (escrow, feeds, sentry, lockfile).

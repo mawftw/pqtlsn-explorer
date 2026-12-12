@@ -60,8 +60,8 @@
       <h2>Seats</h2>
       <p class="note">
         Of the settled requests each seat answered for, how many it released; the rest the program itself
-        logged as silent (its <code>pqtlsn/silent</code> event). A request that ended unreleased through no
-        fault of the seat's (a fact never posted, a retired layout) is not counted. Upstream's explorer shows
+        logged as silent (its <code>pqtlsn/silent</code> event). A request that expired before any commit is
+        not the seat's fault and is not counted. Upstream's explorer shows
         each seat's events live; this is the same record added up over the whole history.
       </p>
       <div class="table-wrap">
@@ -76,6 +76,20 @@
         <span class="day bad"></span> at least one left silent,
         <span class="day"></span> none. On a computer, hover a square for its counts.
       </p>
+
+      <h2>Seats by owner</h2>
+      <p class="note">
+        Upstream's trust model: one seat is one trust root, and combining answers helps only across seats run by
+        different operators. The ledger shows which key created each seat (its owner), not who runs it: one
+        operator may hold several keys, so different owners here do not prove different operators. Upstream
+        lists a map from a seat's key to its operator as missing; this is the part the chain can tell.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Owner</th><th>Seats</th><th>Answering</th><th>Released</th><th class="wide">Rate</th></tr></thead>
+          <tbody id="owners"></tbody>
+        </table>
+      </div>
 
       <h2>What a request costs</h2>
       <p class="note">
