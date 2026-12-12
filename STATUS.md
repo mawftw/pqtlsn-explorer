@@ -14,7 +14,8 @@ The current state, what is next, and what is open. What was done before is in gi
 - Compared with upstream's explorer the same evening: requests `ELdVQyhV…` (reopened), `hMaJVDnZ…` (pool), `Hqk3UQLk…`
   and `9j1ENHH8…` (expired) have the same seat, fees, outcome and settling transaction in both.
 - An earlier deployment, `6XuB9…`, stays published as it was, with its index. No more are archived (2026-12-12).
-- Plan: 1.1, 1.2 and 1.4 are done; 1.3 is in its seven-day check, to 2026-12-19. In work: the rest of 1.5.
+- Plan: 1.1, 1.2 and 1.4 are done; 1.5 and 1.7 too; 1.3 is in its seven-day check, to 2026-12-19. Next: hostile-data tests for the program's
+  events, a larger `scripts/security-check.py`, Node 24, 1.6, and a review by Codex.
 
 ## How it stays current
 
@@ -26,7 +27,8 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 
 - The conclusion of a released request (fulfilled, unanswered, no answer, faulted) is in the program's `pqtlsn/request`
   event, which the index does not read yet (plan 4.1).
-- An address used for a second request, after `CloseRequest`, merges the two into one row (plan 1.5).
+- Two requests at one address are told apart by the `CloseRequest` between them. While that transaction is still `pending`
+  they show as one.
 - An attested seat's registration shows as `tag 37` to `tag 45`: twenty instructions so far.
 - The fees table trusts that the parties of a settlement send each other nothing else in that transaction.
 - A transaction read late sorts after those of its own slot.

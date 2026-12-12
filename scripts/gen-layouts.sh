@@ -9,8 +9,7 @@ if [ "$HEAD" != "$REV" ]; then
   echo "reference/pqtlsn is at $HEAD, indexer pins $REV: check out the pinned commit first" >&2
   exit 1
 fi
-# Run upstream's generator rather than take its committed explorer/layouts.json, which can lag behind the
-# code (at 0e45890 its COMMIT lacks an account).
+# Run upstream's generator, so that the result is of the pinned code.
 # The wire crate lives in upstream's `sol` workspace (sol/wire) since be439d1.
 (cd reference/pqtlsn/sol && cargo run -q -p pqtlsn-sol-wire --example layouts -- --json) \
   | python3 -I -c 'import json,sys; d=json.load(sys.stdin); json.dump({"rev": sys.argv[1], "tags": d["tags"], "accounts": d["accounts"], "unreleased_event": d["unreleased_event"]["tag"]}, sys.stdout, indent=1); print()' "$REV" \

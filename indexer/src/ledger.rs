@@ -3,7 +3,7 @@
 
 use crate::db::{Ix, Unreleased, TokenChange};
 use base64::Engine;
-use pqtlsn_sol_wire::{account::request::MODE_POOL, ix as wire};
+use pqtlsn_sol_wire::{account::{event, request::MODE_POOL}, ix as wire};
 use serde_json::{json, Value};
 
 /// Instruction tags and account lists, generated from the wire crate by `scripts/gen-layouts.sh`.
@@ -23,13 +23,32 @@ pub struct Read {
     pub tokens: Vec<TokenChange>,
     /// The program's own record of a seat that did not release (its `pqtlsn/unreleased` event).
     pub unreleased: Vec<Unreleased>,
+    /// The program's own record of how requests concluded and settled (its `pqtlsn/request` events).
+    pub requests: Vec<RequestEvent>,
     /// The node cut the log short (it keeps about 10 kB a transaction), so an event may be missing.
     pub log_cut: bool,
+}
+
+/// A `pqtlsn/request` event: what the program logs when a request concludes, and again when it settles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestEvent {
+    /// Logged by the settlement; otherwise by the `Open` that concluded the request.
+    pub settled: bool,
+    /// The request's state and result code after the instruction.
+    pub state: u8,
+    pub code: u32,
+    pub request: String,
+    /// The seat that served it and the key that committed it; none for a request nothing committed.
+    pub seat: Option<String>,
+    pub submitter: Option<String>,
+    /// The first answer, as the server or the requester's query made it: any bytes at all.
+    pub value: Vec<u8>,
 }
 
 pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
     let keys = account_keys(tx);
     let meta = &tx["meta"];
+    let events = own_events(tx, program);
     Read {
         slot: tx["slot"].as_u64().unwrap_or(0),
         block_time: tx["blockTime"].as_i64(),
@@ -41,7 +60,8 @@ pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
         payer_delta: meta["postBalances"][0].as_i64().zip(meta["preBalances"][0].as_i64()).map_or(0, |(post, pre)| post - pre),
         ixs: program_instructions(tx, &keys, program, layouts),
         tokens: token_changes(tx, &keys),
-        unreleased: unreleased_events(tx, program, layouts),
+        unreleased: events.iter().filter_map(|e| unreleased_event(e, layouts)).collect(),
+        requests: events.iter().filter_map(|e| request_event(e)).collect(),
         // The validator's own line; a program's lines always start with `Program `.
         log_cut: meta["logMessages"].as_array().into_iter().flatten().any(|l| l == "Log truncated"),
     }
@@ -70,32 +90,63 @@ fn instructions(tx: &Value) -> impl Iterator<Item = &Value> {
     })
 }
 
-/// The program's `[unreleased tag, request (32), seat (32)]` events: `Program data:` lines logged while
-/// the program itself, not one it called or that called it, is running.
-fn unreleased_events(tx: &Value, program: &str, layouts: &Value) -> Vec<Unreleased> {
+/// What the program itself logged as data, each event its parts: the `Program data:` lines written while it,
+/// not a program it called or that called it, is running. Those of a failed transaction never happened.
+fn own_events(tx: &Value, program: &str) -> Vec<Vec<Vec<u8>>> {
     let b64 = base64::engine::general_purpose::STANDARD;
-    let tag = layouts["unreleased_event"].as_str().unwrap_or_default().as_bytes();
     let mut running: Vec<&str> = Vec::new();
     let mut out = Vec::new();
+    if !tx["meta"]["err"].is_null() {
+        return out;
+    }
     for line in tx["meta"]["logMessages"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         let words: Vec<&str> = line.split(' ').collect();
         match words.as_slice() {
+            // What a program prints (`Program log: ...`) is its own words, whatever they say.
+            ["Program", "log:", ..] => {}
             ["Program", id, "invoke", _] => running.push(id),
             ["Program", id, "success"] | ["Program", id, "failed:", ..] if running.last() == Some(id) => {
                 running.pop();
             }
-            ["Program", "data:", parts @ ..] if running.last() == Some(&program) => {
-                let parts: Vec<Vec<u8>> = parts.iter().filter_map(|p| b64.decode(p).ok()).collect();
-                if let [t, request, seat] = parts.as_slice() {
-                    if let (false, true, Ok(request), Ok(seat)) = (tag.is_empty(), t == tag, <&[u8; 32]>::try_from(&request[..]), <&[u8; 32]>::try_from(&seat[..])) {
-                        out.push(Unreleased { request: crate::json::b58(request), seat: crate::json::b58(seat) });
-                    }
-                }
-            }
+            ["Program", "data:", parts @ ..] if running.last() == Some(&program) => out.extend(parts.iter().map(|p| b64.decode(p).ok()).collect::<Option<Vec<_>>>()),
             _ => {}
         }
     }
     out
+}
+
+/// `[unreleased tag, request (32), seat (32)]`.
+fn unreleased_event(parts: &[Vec<u8>], layouts: &Value) -> Option<Unreleased> {
+    let [tag, request, seat] = parts else { return None };
+    let ours = layouts["unreleased_event"].as_str().filter(|t| !t.is_empty())?;
+    (tag == ours.as_bytes()).then_some(())?;
+    Some(Unreleased { request: crate::json::b58(request[..].try_into().ok()?), seat: crate::json::b58(seat[..].try_into().ok()?) })
+}
+
+/// `[event::REQUEST_TAG, body]`, the body as the wire crate lays it out; `None` when it is of another length
+/// than it says, or of a kind the wire crate does not know.
+fn request_event(parts: &[Vec<u8>]) -> Option<RequestEvent> {
+    use event::request as at;
+    let [tag, body] = parts else { return None };
+    if tag != event::REQUEST_TAG || body.len() < at::VALUE || body.len() > at::MAX_LEN || body.len() != at::VALUE + usize::from(body[at::RESULT_LEN]) {
+        return None;
+    }
+    let settled = match body[at::KIND] {
+        event::CONCLUDED => false,
+        event::SETTLED => true,
+        _ => return None,
+    };
+    let key = |from: usize| -> Option<[u8; 32]> { body.get(from..from + 32)?.try_into().ok() };
+    let named = |from: usize| key(from).filter(|k| *k != [0; 32]).map(|k| crate::json::b58(&k));
+    Some(RequestEvent {
+        settled,
+        state: body[at::STATE],
+        code: u32::from_le_bytes(body[at::CODE..at::CODE + 4].try_into().ok()?),
+        request: crate::json::b58(&key(at::REQUEST)?),
+        seat: named(at::SEAT),
+        submitter: named(at::SUBMITTER),
+        value: body[at::VALUE..].to_vec(),
+    })
 }
 
 /// The transaction's account keys in index order: the message's, then those loaded from lookup tables.
@@ -250,6 +301,97 @@ mod tests {
         assert_eq!((json!(logged[0].request), json!(logged[0].seat)), (commit.accounts["request"].clone(), commit.accounts["seat"].clone()));
         // Nothing else in the request's life logs one: the second seat released.
         assert_eq!(txs.iter().map(|r| r.unreleased.len()).sum::<usize>(), 1);
+    }
+
+    /// The same request's own events: concluded with its answer, then settled, both with the seat and the key
+    /// of the attempt that was released.
+    #[test]
+    fn a_real_request_logs_its_conclusion_and_its_settlement() {
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let txs: Vec<Read> = reopened().iter().map(|tx| read(tx, PROGRAM, &layouts)).collect();
+        let commit = txs.iter().flat_map(|r| &r.ixs).filter(|i| i.name == "COMMIT").last().unwrap();
+        let events: Vec<&RequestEvent> = txs.iter().flat_map(|r| &r.requests).collect();
+        assert_eq!(events.iter().map(|e| e.settled).collect::<Vec<_>>(), [false, true]);
+        for e in events {
+            assert_eq!((crate::state_name(e.state), e.code), ("FULFILLED", 0));
+            assert_eq!((json!(e.request), json!(e.seat), json!(e.submitter)), (commit.accounts["request"].clone(), commit.accounts["seat"].clone(), commit.accounts["submitter"].clone()));
+            assert!(!e.value.is_empty());
+        }
+        // A request nothing committed names no seat and no key.
+        let mut body = vec![0u8; event::request::VALUE];
+        body[event::request::KIND] = event::SETTLED;
+        let e = request_event(&[event::REQUEST_TAG.to_vec(), body]).unwrap();
+        assert_eq!((e.seat, e.submitter, e.value), (None, None, vec![]));
+    }
+
+    /// The log of one transaction, read: `lines` as a node would give them.
+    fn logged(lines: &[String], err: Value) -> Read {
+        read(&json!({ "slot": 1, "meta": { "err": err, "logMessages": lines } }), PROGRAM, &serde_json::from_str(LAYOUTS).unwrap())
+    }
+
+    /// The two events as the program writes them: one `pqtlsn/unreleased`, one `pqtlsn/request` with `value`.
+    fn event_lines(value: &[u8]) -> [String; 2] {
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let mut body = vec![7u8; event::request::VALUE];
+        body[event::request::KIND] = event::CONCLUDED;
+        body[event::request::RESULT_LEN] = value.len() as u8;
+        body.extend(value);
+        [format!("Program data: {} {} {}", b64(event::UNRELEASED_TAG), b64(&[1; 32]), b64(&[2; 32])), format!("Program data: {} {}", b64(event::REQUEST_TAG), b64(&body))]
+    }
+
+    /// Any program can write the same bytes into the log: around its call to ours, or called by ours. Only
+    /// what ours wrote counts, or a stranger could charge a seat with a missing release, or make up an answer.
+    #[test]
+    fn only_the_program_itself_can_log_its_events() {
+        const EVIL: &str = "Evi1111111111111111111111111111111111111111";
+        let [a, b] = event_lines(b"x");
+        let (enter, leave) = (|id: &str, n: u32| format!("Program {id} invoke [{n}]"), |id: &str| format!("Program {id} success"));
+        let count = |lines: &[String]| { let r = logged(lines, Value::Null); (r.unreleased.len(), r.requests.len()) };
+        assert_eq!(count(&[enter(PROGRAM, 1), a.clone(), b.clone(), leave(PROGRAM)]), (1, 1));
+        // Before, between and after the program's own run, and inside a program it called.
+        assert_eq!(count(&[enter(EVIL, 1), a.clone(), b.clone(), enter(PROGRAM, 2), leave(PROGRAM), a.clone(), b.clone(), leave(EVIL)]), (0, 0));
+        assert_eq!(count(&[enter(PROGRAM, 1), enter(EVIL, 2), a.clone(), b.clone(), leave(EVIL), leave(PROGRAM)]), (0, 0));
+        assert_eq!(count(&[a.clone(), b.clone()]), (0, 0));
+        // Printed words are no calls: these neither start the program, nor end it, nor hide what it writes next.
+        let say = |s: &str| format!("Program log: {s}");
+        let fake = [say(&enter(PROGRAM, 1)), say("invoke [1]"), say(&format!("{PROGRAM} invoke [1]")), say(&a), say(&b), format!("Program log: x\n{}", enter(PROGRAM, 1))];
+        assert_eq!(count(&[&[enter(EVIL, 1)][..], &fake, &[a.clone(), b.clone(), leave(EVIL)]].concat()), (0, 0));
+        assert_eq!(count(&[&[enter(EVIL, 1)][..], &fake, &[enter(PROGRAM, 2), say("success"), a.clone(), b.clone(), leave(PROGRAM), leave(EVIL)]].concat()), (1, 1));
+        // A printed "invoke" inside the program's own run does not take its place.
+        assert_eq!(count(&[enter(PROGRAM, 1), say("invoke [1]"), a.clone(), b.clone(), leave(PROGRAM)]), (1, 1));
+        // A failed transaction is undone, whatever it logged on the way.
+        let failed = logged(&[enter(PROGRAM, 1), a, b, leave(PROGRAM)], json!({ "InstructionError": [1, "Custom"] }));
+        assert_eq!((failed.unreleased.len(), failed.requests.len()), (0, 0));
+    }
+
+    /// An event of another shape is not guessed at, and an answer is kept as it is, whatever its bytes.
+    #[test]
+    fn malformed_events_are_refused_and_any_answer_is_kept() {
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let one = |line: String| { let r = logged(&[format!("Program {PROGRAM} invoke [1]"), line, format!("Program {PROGRAM} success")], Value::Null); (r.unreleased.len(), r.requests) };
+        for value in [&b""[..], b"0.0421", b"<img src=x onerror=alert(1)>\0\n", &[0xff; 128]] {
+            let [_, line] = event_lines(value);
+            let (_, got) = one(line.clone());
+            assert_eq!(got.iter().map(|e| e.value.as_slice()).collect::<Vec<_>>(), [value]);
+            let body = base64::engine::general_purpose::STANDARD.decode(line.rsplit(' ').next().unwrap()).unwrap();
+            let refused = |b: &[u8]| one(format!("Program data: {} {}", b64(event::REQUEST_TAG), b64(b))).1.is_empty();
+            for n in 0..body.len() {
+                assert!(refused(&body[..n]), "cut to {n}");
+            }
+            assert!(refused(&[&body[..], &[0]].concat()));
+            for kind in [0, 3, 255] {
+                assert!(refused(&[&[kind], &body[1..]].concat()), "kind {kind}");
+            }
+        }
+        // A value longer than the program can log, its length honest.
+        let mut long = vec![0u8; event::request::VALUE + 129];
+        (long[event::request::KIND], long[event::request::RESULT_LEN]) = (event::CONCLUDED, 129);
+        assert!(one(format!("Program data: {} {}", b64(event::REQUEST_TAG), b64(&long))).1.is_empty());
+        // Keys of another length, a part missing, a part too many, a part that is not base64.
+        let (tag, key) = (b64(event::UNRELEASED_TAG), b64(&[1; 32]));
+        for parts in [format!("{tag} {key} {}", b64(&[1; 31])), format!("{tag} {} {key}", b64(&[1; 33])), format!("{tag} {key}"), format!("{tag} {key} {key} {key}"), format!("{tag} !! {key} {key}"), format!("{} {key} {key}", b64(b"pqtlsn/silent"))] {
+            assert_eq!(one(format!("Program data: {parts}")).0, 0, "{parts}");
+        }
     }
 
     /// A transaction of one CreateRequest as upstream's own encoder writes it, with `seats` seats:

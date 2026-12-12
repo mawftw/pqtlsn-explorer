@@ -10,19 +10,29 @@ use pqtlsn_explorer_indexer::{db, rpc::Res};
 use rusqlite::{types::ValueRef, Connection};
 use serde_json::{json, Map, Value};
 
+/// Every instruction that names a request, failed ones too, with the request it belongs to. An address can be used
+/// again: a successful CLOSE_REQUEST ends the request there, and what comes after it belongs to the next one created
+/// at the address, or to the last one if none was. The first request of an address goes by the address,
+/// the later ones by `address#2` and so on; `address` is always the address.
+const STEP: &str = "
+SELECT tx, pos, name, seat, accounts, fields, ok, slot, block_time, address,
+       address || CASE WHEN MIN(closed, created - 1) > 0 THEN '#' || (MIN(closed, created - 1) + 1) ELSE '' END AS request
+FROM (SELECT i.*, i.request AS address, t.ok, t.slot, t.block_time,
+             COALESCE(SUM(t.ok AND i.name = 'CLOSE_REQUEST') OVER (PARTITION BY i.request ORDER BY t.slot, i.tx, i.pos
+                                                                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS closed,
+             SUM(t.ok AND i.name = 'CREATE_REQUEST') OVER (PARTITION BY i.request) AS created
+      FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IS NOT NULL)
+";
+
 /// Per request, from its successful instructions: when it was created and in which transaction,
 /// its terms, the seat that served it last, whether it was released (the seat signed) and settled,
 /// and so how it ended. A request can be tried more than once (upstream's `Reopen` ends an attempt
 /// whose seat did not release): its outcome is the last attempt's, and each seat's record is kept by
 /// attempt, in ANSWERS.
 const REQUESTS: &str = "
-WITH steps AS (
-    SELECT i.request, i.name, i.seat, i.fields, i.accounts, i.tx, i.pos, t.slot, t.block_time
-    FROM ix i JOIN tx t ON t.id = i.tx
-    WHERE t.ok AND i.request IS NOT NULL
-),
+WITH steps AS (SELECT * FROM step WHERE ok),
 r AS (
-    SELECT request,
+    SELECT request, MAX(address) AS address,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN block_time END) AS created,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN tx END) AS create_tx,
            MAX(CASE WHEN name = 'SETTLE' THEN tx END) AS settle_tx,
@@ -61,7 +71,7 @@ logged AS (SELECT DISTINCT s.tx, s.request FROM unreleased s)
 SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat,
        CASE WHEN NOT settled THEN 'not settled yet'
             WHEN released THEN 'released: the seat released the key'
-            WHEN committed AND (r.settle_tx, r.request) IN (SELECT tx, request FROM logged) THEN 'expired: the seat did not release'
+            WHEN committed AND (r.settle_tx, r.address) IN (SELECT tx, request FROM logged) THEN 'expired: the seat did not release'
             WHEN committed AND (SELECT log_cut FROM tx WHERE id = r.settle_tx) THEN 'expired: reason not known (log cut)'
             ELSE 'expired without a release' END AS outcome
 FROM r LEFT JOIN serving USING (request) LEFT JOIN attempt USING (request)
@@ -89,7 +99,7 @@ const OUTCOMES: &str = "SELECT outcome, COUNT(*) AS requests FROM req GROUP BY 1
 /// The newest requests, each with what is needed to check it: its terms (where the wire crate
 /// decodes them), and the transactions that created and settled it.
 const REQUEST_LIST: &str = "
-SELECT r.request, r.created, r.outcome, r.seat,
+SELECT r.address AS request, r.created, r.outcome, r.seat,
        json_extract(r.fields, '$.url') AS url, json_extract(r.fields, '$.mode') AS mode,
        json_extract(r.fields, '$.prover_fee') AS prover_fee, json_extract(r.fields, '$.seat_fee') AS seat_fee,
        (SELECT decimals FROM token_change c WHERE c.mint = r.mint LIMIT 1) AS decimals,
@@ -120,15 +130,15 @@ FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'CREATE_SEAT' GROUP BY seat
 const PROVER_OF: &str = "
 SELECT request, who, MAX(n = 1) AS last
 FROM (SELECT i.request, json_extract(i.accounts, '$.submitter') AS who,
-             ROW_NUMBER() OVER (PARTITION BY i.request ORDER BY t.slot DESC, i.tx DESC, i.pos DESC) AS n
-      FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'COMMIT')
+             ROW_NUMBER() OVER (PARTITION BY i.request ORDER BY i.slot DESC, i.tx DESC, i.pos DESC) AS n
+      FROM step i WHERE i.ok AND i.name = 'COMMIT')
 GROUP BY 1, 2
 ";
 
 /// Each request's requester, who owns it; a sponsor may pay for its creation (CreateRequest's `payer`).
 const REQUESTER_OF: &str = "
 SELECT i.request, MAX(json_extract(i.accounts, '$.requester')) AS who
-FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'CREATE_REQUEST' GROUP BY 1
+FROM step i WHERE i.ok AND i.name = 'CREATE_REQUEST' GROUP BY 1
 ";
 
 /// Of the attempts each seat answered for, how many it released.
@@ -161,19 +171,18 @@ GROUP BY 1, 2 ORDER BY 1, 2
 
 /// A settlement's token accounts by role; an account that fills two roles in one settlement (a
 /// requester that is its own prover) cannot be split, and is left out. What the escrow still held of
-/// a prover's bond is what earlier steps put in (CLAIM, or COMMIT since upstream's `Reopen`), less what earlier ones paid
-/// out (a settlement that only ends a lapsed claim, or a REOPEN, returns the bond alone); the prover's payment is that bond first, and
-/// the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
+/// a prover's bond is what its COMMITs put in, less what a REOPEN gave back (a request is settled once, and
+/// a REOPEN returns the bond alone); the prover's payment is that bond first, and the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
 ///
 /// Anyone may settle, and the program checks a role's token account only when it pays it. So a
 /// settlement counts only in the mint it names (which the program does check), only if none of its
 /// role accounts lost tokens, and only if they gained exactly what its escrow paid out: tokens moved
 /// into a named account beside the settlement are not fees.
 const FEES: &str = "
-WITH s AS (SELECT ix.tx, ix.request, slot, accounts, json_extract(accounts, '$.escrow') AS escrow, json_extract(accounts, '$.mint') AS mint,
+WITH s AS (SELECT tx, request, slot, accounts, json_extract(accounts, '$.escrow') AS escrow, json_extract(accounts, '$.mint') AS mint,
                   json_extract(accounts, '$.prover_token') AS account
-           FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'SETTLE'),
-moves AS (SELECT DISTINCT i.request, i.tx, t.slot FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name IN ('CLAIM', 'COMMIT', 'REOPEN', 'SETTLE')),
+           FROM step WHERE ok AND name = 'SETTLE'),
+moves AS (SELECT DISTINCT request, tx, slot FROM step WHERE ok AND name IN ('COMMIT', 'REOPEN')),
 -- One transaction may settle several requests: each bond goes with its own prover's account.
 held AS (SELECT s.tx, s.account, SUM(c.delta) AS bond
          FROM s JOIN moves m ON m.request = s.request AND (m.slot, m.tx) < (s.slot, s.tx)
@@ -212,7 +221,7 @@ ORDER BY 5 DESC
 /// payer and payee, and a pool prover's bond comes back with its fee.
 const PROVERS: &str = "
 WITH parts AS (SELECT DISTINCT i.request, t.id, t.payer, t.fee, t.compute_units, t.payer_delta
-               FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM prover_of)),
+               FROM step i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM prover_of)),
 spent AS (SELECT p.request, pr.who, COUNT(*) AS txs, SUM(p.fee) AS fees, SUM(p.payer_delta) AS net, SUM(p.compute_units) AS cu
           FROM parts p JOIN prover_of pr USING (request) WHERE p.payer = pr.who GROUP BY 1, 2)
 SELECT pr.who AS prover, COUNT(*) AS requests, SUM(pr.who IS rq.who) AS self, SUM(req.released AND pr.last) AS released,
@@ -227,7 +236,7 @@ const COSTS: &str = "
 -- Failed transactions count (they cost their payer), but only for a request that exists: one that
 -- a successful instruction named.
 WITH parts AS (SELECT DISTINCT i.request, t.id, t.payer, t.fee, t.compute_units, t.payer_delta
-               FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM req)),
+               FROM step i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM req)),
 named AS (SELECT p.*, (p.request, p.payer) IN (SELECT request, who FROM prover_of) AS proved, rq.who AS asker
           FROM parts p LEFT JOIN requester_of rq USING (request)),
 per AS (SELECT p.request,
@@ -357,6 +366,8 @@ type Rows = Vec<Map<String, Value>>;
 
 /// The summary and every section, each a list of rows.
 fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)>)> {
+    // A table, not a view: it is read many times, and each reading would sort every instruction again.
+    db.execute_batch(&format!("DROP TABLE IF EXISTS temp.step; CREATE TEMP TABLE step AS {STEP}; CREATE INDEX temp.step_request ON step(request);")).map_err(|e| e.to_string())?;
     db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}; CREATE TEMP VIEW IF NOT EXISTS answers AS {ANSWERS}; CREATE TEMP VIEW IF NOT EXISTS owners AS {OWNER_OF}; CREATE TEMP VIEW IF NOT EXISTS prover_of AS {PROVER_OF}; CREATE TEMP VIEW IF NOT EXISTS requester_of AS {REQUESTER_OF}")).map_err(|e| e.to_string())?;
     let summary = rows(db, SUMMARY)?.into_iter().next().unwrap_or_default();
     let mut sections = Vec::new();
@@ -605,6 +616,52 @@ mod tests {
         let (summary, s) = compute(&db).unwrap();
         assert_eq!(summary["requests"], json!(1));
         assert_eq!(section(&s, "requests").iter().map(|r| r["request"].clone()).collect::<Vec<_>>(), [json!("A")]);
+    }
+
+    /// Plan step 1.5: after `CloseRequest` the same requester may use the same nonce, and so the same address, for
+    /// another request. Each is its own: its terms, seat, outcome, transactions, costs and bond.
+    #[test]
+    fn an_address_used_again_after_its_close_is_another_request() {
+        let mut db = db::open(":memory:").unwrap();
+        let mut n = 0;
+        let mut step = |db: &mut Connection, ok: bool, payer: &str, name: &str, acc: &[(&str, &str)], tok: &[(&str, i64)]| {
+            n += 1;
+            let acc: Vec<(&str, &str)> = [("request", "A")].iter().chain(acc).copied().collect();
+            tx(db, n, ok, payer, name, &acc, tok);
+        };
+        let settle = [("escrow", "E"), ("prover_token", "PT"), ("requester_token", "RT"), ("mint", MINT)];
+        // The first: released and paid, with no bond. The first upload comes before the creation.
+        step(&mut db, true, "rq", "WRITE", &[], &[]); // sig1
+        step(&mut db, true, "rq", "CREATE_REQUEST", &[("requester", "rq"), ("seat", "S1")], &[("E", 20)]);
+        step(&mut db, true, "p1", "COMMIT", &[("submitter", "p1"), ("seat", "S1")], &[]);
+        step(&mut db, true, "p1", "RELEASE", &[("seat", "S1")], &[]);
+        step(&mut db, true, "x", "SETTLE", &settle, &[("E", -20), ("PT", 20)]); // sig5
+        // A close that failed ends nothing.
+        step(&mut db, false, "x", "CLOSE_REQUEST", &[], &[]);
+        step(&mut db, true, "rq", "CLOSE_REQUEST", &[], &[]);
+        // The second: another prover, with a bond, and a seat that did not release.
+        step(&mut db, true, "rq", "WRITE", &[], &[]); // sig8
+        step(&mut db, true, "rq", "CREATE_REQUEST", &[("requester", "rq"), ("seat", "S2")], &[("E", 20)]);
+        step(&mut db, true, "p2", "COMMIT", &[("submitter", "p2"), ("seat", "S2")], &[("E", 4), ("PT", -4)]);
+        step(&mut db, true, "x", "SETTLE", &[&settle[..], &[("unreleased", "S")]].concat(), &[("E", -24), ("PT", 4), ("RT", 20)]);
+        step(&mut db, true, "rq", "CLOSE_REQUEST", &[], &[]);
+        // What names the address after its last close makes no third one.
+        step(&mut db, true, "evil", "CLOSE_BUFFER", &[], &[]);
+
+        let (summary, s) = compute(&db).unwrap();
+        assert_eq!(summary["requests"], json!(2));
+        let list: Vec<_> = section(&s, "requests").iter().map(|r| ["request", "outcome", "seat", "create_signature", "settle_signature", "url"].map(|k| r[k].as_str().unwrap().to_string())).collect();
+        assert_eq!(list, [
+            ["A", "expired: the seat did not release", "S2", "sig9", "sig11", "https://example.org/9"],
+            ["A", "released: the seat released the key", "S1", "sig2", "sig5", "https://example.org/2"],
+        ]);
+        let provers: Vec<_> = section(&s, "provers").iter().map(|r| (r["prover"].as_str().unwrap(), r["requests"].as_i64().unwrap(), r["released"].as_i64().unwrap())).collect();
+        assert_eq!(provers, [("p1", 1, 1), ("p2", 1, 0)]);
+        // The requester paid for both: an upload, a creation and a close each.
+        let asker = section(&s, "costs").iter().find(|r| r["role"] == json!("requester")).unwrap();
+        assert_eq!((&asker["requests"], &asker["transactions"]), (&json!(2), &json!(3.0)));
+        let amount = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
+        assert_eq!((amount("prover"), amount("prover's bond, returned")), (Some(json!(20)), Some(json!(4))));
     }
 
     /// Anyone may settle two requests in one transaction: each prover's own bond is told from its own fee.
