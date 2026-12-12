@@ -19,7 +19,7 @@ OWNER = REPO.split("/")[0]
 SITE = "https://mawftw.github.io/pqtlsn-explorer"
 ROOT = Path(__file__).resolve().parent.parent
 # The top-level folders whose risks this script and the tests cover.
-PARTS = {".claude", ".githooks", ".github", "indexer", "scripts", "wasm", "web"}
+PARTS = {".claude", ".githooks", ".github", "docs", "indexer", "scripts", "wasm", "web"}
 # Files that bring in other people's code; only the first two kinds are read by `advisories`.
 LOCKS = ("Cargo.lock", "package-lock.json")
 OTHER_DEPS = r"(yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|requirements.*\.txt|pyproject\.toml|uv\.lock|go\.mod|Gemfile|Dockerfile.*|(docker-)?compose.*\.ya?ml|\.gitmodules)"

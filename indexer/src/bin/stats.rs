@@ -11,11 +11,13 @@ use rusqlite::{types::ValueRef, Connection};
 use serde_json::{json, Map, Value};
 
 /// Per request, from its successful instructions: when it was created and in which transaction,
-/// its terms, which seat it named, whether it was sealed (a response committed), released (the seat
-/// signed) and settled, and so how it ended.
+/// its terms, the seat that served it last, whether it was released (the seat signed) and settled,
+/// and so how it ended. A request can be tried more than once (upstream's `Reopen` ends an attempt
+/// whose seat stayed silent): its outcome is the last attempt's, and each seat's record is kept by
+/// attempt, in ANSWERS.
 const REQUESTS: &str = "
 WITH steps AS (
-    SELECT i.request, i.name, i.seat, i.fields, i.accounts, i.tx, t.block_time
+    SELECT i.request, i.name, i.seat, i.fields, i.accounts, i.tx, i.pos, t.slot, t.block_time
     FROM ix i JOIN tx t ON t.id = i.tx
     WHERE t.ok AND i.request IS NOT NULL
 ),
@@ -24,28 +26,37 @@ r AS (
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN block_time END) AS created,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN tx END) AS create_tx,
            MAX(CASE WHEN name = 'SETTLE' THEN tx END) AS settle_tx,
-           MAX(CASE WHEN name = 'SETTLE' THEN block_time END) AS settled_time,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN fields END) AS fields,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN json_extract(accounts, '$.mint') END) AS mint,
-           MAX(seat) AS seat,
-           MAX(name = 'SEAL') AS sealed,
+           MAX(CASE WHEN name = 'CREATE_REQUEST' THEN seat END) AS asked_seat,
+           MAX(name = 'COMMIT') AS committed,
            MAX(name = 'RELEASE') AS released,
            MAX(name = 'SETTLE') AS settled
     FROM steps GROUP BY request
+),
+-- The last COMMIT's seat. Not SETTLE's: the program takes any account there for a request without one.
+serving AS (
+    SELECT request, seat FROM (
+        SELECT request, seat, ROW_NUMBER() OVER (PARTITION BY request ORDER BY slot DESC, tx DESC, pos DESC) AS n
+        FROM steps WHERE name = 'COMMIT')
+    WHERE n = 1
 ),
 -- Outcomes in upstream's words (its explorer's `stateWords`). A released request is opened later to
 -- its conclusion (fulfilled, unanswered, no answer, faulted), which only the request account holds:
 -- the ledger does not log it, so it is not told apart here.
 -- A seat is silent only where the program says so: its `pqtlsn/silent` event, logged at settlement
 -- for a committed request the seat never released. A request settled before any commit expired
--- without a release, and is not the seat's fault.
-quiet AS (SELECT DISTINCT s.request FROM silent s JOIN tx t ON t.id = s.tx WHERE t.ok)
-SELECT r.*, r.request IN (SELECT request FROM quiet) AS silent,
+-- without a release, and is not the seat's fault. An event of an earlier attempt is not the request's
+-- end. A node keeps a transaction's log only up to a length, and anyone may settle beside noisy
+-- instructions: where the settlement's log was cut, whether the seat was silent is not known.
+quiet AS (SELECT DISTINCT s.tx, s.request FROM silent s)
+SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat,
        CASE WHEN NOT settled THEN 'not settled yet'
             WHEN released THEN 'released: the seat released the key'
-            WHEN r.request IN (SELECT request FROM quiet) THEN 'expired: the seat stayed silent'
+            WHEN (r.settle_tx, r.request) IN (SELECT tx, request FROM quiet) THEN 'expired: the seat stayed silent'
+            WHEN committed AND (SELECT log_cut FROM tx WHERE id = r.settle_tx) THEN 'expired: reason not known (log cut)'
             ELSE 'expired without a release' END AS outcome
-FROM r
+FROM r LEFT JOIN serving USING (request)
 ";
 
 const SUMMARY: &str = "
@@ -54,7 +65,10 @@ SELECT (SELECT COUNT(*) FROM tx) AS transactions, (SELECT COUNT(*) FROM req) AS 
        (SELECT GROUP_CONCAT(DISTINCT program) FROM tx) AS program,
        (SELECT MIN(block_time) FROM tx) AS first_time, (SELECT MAX(block_time) FROM tx) AS last_time,
        (SELECT MAX(slot) FROM tx) AS last_slot,
-       (SELECT time FROM last_read) AS last_read, (SELECT COUNT(*) FROM pending) AS pending
+       (SELECT time FROM last_read) AS last_read, (SELECT COUNT(*) FROM pending) AS pending,
+       -- Where an attempt ended and its log was cut: a seat's silence there would be missing below.
+       (SELECT COUNT(DISTINCT tx.id) FROM tx JOIN ix ON ix.tx = tx.id WHERE ok AND log_cut AND name IN ('SETTLE', 'REOPEN')) AS cut_logs,
+       (SELECT rev FROM build ORDER BY from_slot DESC LIMIT 1) AS upstream
 ";
 
 const PER_DAY: &str = "
@@ -76,9 +90,16 @@ SELECT r.request, r.created, r.outcome, r.seat,
 FROM req r ORDER BY r.created IS NULL, r.created DESC LIMIT 200
 ";
 
-/// Of the settled requests the seat answered for (it released, or the program logged it silent),
-/// how many it released. The owner comes
-/// from the seat's own (successful) CREATE_SEAT: anyone can send a failing one that names it.
+/// What each seat did with each attempt it served: it released the key (its RELEASE), or the program
+/// logged it silent, when the attempt ended (at SETTLE, or at REOPEN, after which another seat may serve
+/// the same request). One row an attempt.
+const ANSWERS: &str = "
+SELECT i.request, i.seat, t.block_time AS time, 1 AS released, 0 AS silent
+FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'RELEASE' AND i.seat IS NOT NULL
+UNION ALL
+SELECT s.request, s.seat, t.block_time, 0, 1 FROM silent s JOIN tx t ON t.id = s.tx WHERE t.ok
+";
+
 /// Each seat's owner: the account that created it (a successful CreateSeat; a failed one can name any
 /// seat). An owner key is what the ledger shows; one operator may hold several.
 const OWNER_OF: &str = "
@@ -86,10 +107,14 @@ SELECT seat, MAX(json_extract(accounts, '$.owner')) AS owner
 FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'CREATE_SEAT' GROUP BY seat
 ";
 
-/// Each request's prover: the submitter of its successful COMMIT.
+/// Each request's provers: the submitters of its successful COMMITs, one an attempt. `last` marks the
+/// one of the last attempt, the only one a release can belong to.
 const PROVER_OF: &str = "
-SELECT i.request, MAX(json_extract(i.accounts, '$.submitter')) AS who
-FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'COMMIT' GROUP BY 1
+SELECT request, who, MAX(n = 1) AS last
+FROM (SELECT i.request, json_extract(i.accounts, '$.submitter') AS who,
+             ROW_NUMBER() OVER (PARTITION BY i.request ORDER BY t.slot DESC, i.tx DESC, i.pos DESC) AS n
+      FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'COMMIT')
+GROUP BY 1, 2
 ";
 
 /// Each request's requester, who owns it; a sponsor may pay for its creation (CreateRequest's `payer`).
@@ -98,19 +123,18 @@ SELECT i.request, MAX(json_extract(i.accounts, '$.requester')) AS who
 FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'CREATE_REQUEST' GROUP BY 1
 ";
 
+/// Of the attempts each seat answered for, how many it released.
 const SEATS: &str = "
-SELECT req.seat AS seat, owners.owner AS owner, COUNT(*) AS sealed, SUM(released) AS released
-FROM req LEFT JOIN owners ON owners.seat = req.seat
-WHERE settled AND (released OR silent) AND req.seat IS NOT NULL
-GROUP BY req.seat ORDER BY 3 DESC, 1
+SELECT a.seat AS seat, owners.owner AS owner, COUNT(*) AS sealed, SUM(released) AS released
+FROM answers a LEFT JOIN owners ON owners.seat = a.seat
+GROUP BY a.seat ORDER BY 3 DESC, 1
 ";
 
 /// Seats grouped by owner: how many it created, how many answered a request, and their combined
 /// record (as in SEATS). Upstream's trust model: combining seats helps only across operators.
 const OWNERS: &str = "
 WITH answered AS (
-    SELECT seat, COUNT(*) AS n, SUM(released) AS released FROM req
-    WHERE settled AND (released OR silent) AND seat IS NOT NULL GROUP BY seat
+    SELECT seat, COUNT(*) AS n, SUM(released) AS released FROM answers GROUP BY seat
 )
 SELECT o.owner AS owner, COUNT(*) AS seats, COUNT(a.seat) AS seats_answering,
        COALESCE(SUM(a.n), 0) AS answered, COALESCE(SUM(a.released), 0) AS released
@@ -118,13 +142,12 @@ FROM owners o LEFT JOIN answered a ON a.seat = o.seat
 GROUP BY o.owner ORDER BY 2 DESC, 4 DESC, 1
 ";
 
-/// Each seat's last 30 days (counted back from the newest transaction), by the day a request
-/// settled: how many requests the seat released, and how many the program logged it silent for.
+/// Each seat's last 30 days (counted back from the newest transaction), by the day it released or was
+/// logged silent: how many requests it released, and how many it left silent.
 const SEAT_DAYS: &str = "
-SELECT seat, date(settled_time, 'unixepoch') AS day, SUM(released) AS released, SUM(silent) AS silent
-FROM req
-WHERE settled AND (released OR silent) AND seat IS NOT NULL
-  AND settled_time > (SELECT MAX(block_time) FROM tx) - 30 * 86400
+SELECT seat, date(time, 'unixepoch') AS day, SUM(released) AS released, SUM(silent) AS silent
+FROM answers
+WHERE time > (SELECT MAX(block_time) FROM tx) - 30 * 86400
 GROUP BY 1, 2 ORDER BY 1, 2
 ";
 
@@ -180,13 +203,13 @@ ORDER BY 5 DESC
 const PROVERS: &str = "
 WITH parts AS (SELECT DISTINCT i.request, t.id, t.payer, t.fee, t.compute_units, t.payer_delta
                FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM prover_of)),
-spent AS (SELECT p.request, COUNT(*) AS txs, SUM(p.fee) AS fees, SUM(p.payer_delta) AS net, SUM(p.compute_units) AS cu
-          FROM parts p JOIN prover_of pr USING (request) WHERE p.payer = pr.who GROUP BY 1)
-SELECT pr.who AS prover, COUNT(*) AS requests, SUM(pr.who IS rq.who) AS self, SUM(req.released) AS released,
+spent AS (SELECT p.request, pr.who, COUNT(*) AS txs, SUM(p.fee) AS fees, SUM(p.payer_delta) AS net, SUM(p.compute_units) AS cu
+          FROM parts p JOIN prover_of pr USING (request) WHERE p.payer = pr.who GROUP BY 1, 2)
+SELECT pr.who AS prover, COUNT(*) AS requests, SUM(pr.who IS rq.who) AS self, SUM(req.released AND pr.last) AS released,
        SUM(CASE WHEN pr.who IS NOT rq.who THEN COALESCE(json_extract(req.fields, '$.prover_fee'), 0) ELSE 0 END) AS fee_offered,
        (SELECT MAX(decimals) FROM token_change c WHERE c.mint = MAX(req.mint)) AS decimals,
        AVG(s.txs) AS transactions, AVG(s.fees) AS fee_lamports, AVG(s.net) AS net_lamports, AVG(s.cu) AS compute_units
-FROM prover_of pr JOIN req USING (request) LEFT JOIN requester_of rq USING (request) LEFT JOIN spent s USING (request)
+FROM prover_of pr JOIN req USING (request) LEFT JOIN requester_of rq USING (request) LEFT JOIN spent s USING (request, who)
 GROUP BY pr.who ORDER BY 2 DESC, 1
 ";
 
@@ -195,13 +218,15 @@ const COSTS: &str = "
 -- a successful instruction named.
 WITH parts AS (SELECT DISTINCT i.request, t.id, t.payer, t.fee, t.compute_units, t.payer_delta
                FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM req)),
+named AS (SELECT p.*, (p.request, p.payer) IN (SELECT request, who FROM prover_of) AS proved, rq.who AS asker
+          FROM parts p LEFT JOIN requester_of rq USING (request)),
 per AS (SELECT p.request,
-               CASE WHEN p.payer = pr.who AND p.payer = rq.who THEN 'requester proving itself'
-                    WHEN p.payer = pr.who THEN 'prover'
-                    WHEN p.payer = rq.who THEN 'requester'
+               CASE WHEN p.proved AND p.payer = asker THEN 'requester proving itself'
+                    WHEN p.proved THEN 'prover'
+                    WHEN p.payer = asker THEN 'requester'
                     ELSE 'someone else' END AS role,
                COUNT(*) AS txs, SUM(p.fee) AS fees, SUM(p.payer_delta) AS net, SUM(p.compute_units) AS cu
-        FROM parts p LEFT JOIN prover_of pr USING (request) LEFT JOIN requester_of rq USING (request)
+        FROM named p
         GROUP BY 1, 2)
 SELECT role, COUNT(*) AS requests, AVG(txs) AS transactions, AVG(fees) AS fee_lamports,
        AVG(net) AS net_lamports, AVG(cu) AS compute_units
@@ -251,8 +276,8 @@ fn run() -> Res<()> {
             "per_day" => println!("Requests created per day"),
             "outcomes" => println!("How requests ended"),
             "requests" => println!("Newest requests (up to 200)"),
-            "seats" => println!("Seats: of the settled requests the seat answered for, how many it released (the rest the program logged as silent)"),
-            "owners" => println!("Seats by owner (the key that created them; one operator may hold several): seats, seats that answered a request, released of the settled requests they answered"),
+            "seats" => println!("Seats: of the attempts the seat answered for, how many it released (the rest the program logged as silent)"),
+            "owners" => println!("Seats by owner (the key that created them; one operator may hold several): seats, seats that answered a request, released of the attempts they answered"),
             "seat_days" => println!("Seats by day (last 30 days): released / left silent"),
             "fees" => println!("Paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
             "provers" => println!("Provers (the COMMIT's submitter): requests, asked itself, released, prover fee offered, and per request the SOL it paid"),
@@ -322,7 +347,7 @@ type Rows = Vec<Map<String, Value>>;
 
 /// The summary and every section, each a list of rows.
 fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)>)> {
-    db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}; CREATE TEMP VIEW IF NOT EXISTS owners AS {OWNER_OF}; CREATE TEMP VIEW IF NOT EXISTS prover_of AS {PROVER_OF}; CREATE TEMP VIEW IF NOT EXISTS requester_of AS {REQUESTER_OF}")).map_err(|e| e.to_string())?;
+    db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}; CREATE TEMP VIEW IF NOT EXISTS answers AS {ANSWERS}; CREATE TEMP VIEW IF NOT EXISTS owners AS {OWNER_OF}; CREATE TEMP VIEW IF NOT EXISTS prover_of AS {PROVER_OF}; CREATE TEMP VIEW IF NOT EXISTS requester_of AS {REQUESTER_OF}")).map_err(|e| e.to_string())?;
     let summary = rows(db, SUMMARY)?.into_iter().next().unwrap_or_default();
     let mut sections = Vec::new();
     for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("owners", OWNERS), ("seat_days", SEAT_DAYS), ("fees", FEES), ("provers", PROVERS), ("costs", COSTS), ("steps", STEPS)] {
@@ -364,7 +389,7 @@ mod tests {
     /// One transaction holding one program instruction with the given named accounts.
     fn tx(db: &mut Connection, n: u32, ok: bool, payer: &str, name: &str, accounts: &[(&str, &str)], tokens: &[(&str, i64)]) {
         let sig = format!("sig{n}");
-        let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400 + i64::from(n)), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -5000 };
+        let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400 + i64::from(n)), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -5000, log_cut: false };
         let fields = (name == "CREATE_REQUEST").then(|| json!({ "url": format!("https://example.org/{n}"), "seat_fee": 1 }));
         let ix = Ix { name: name.into(), tag: 0, accounts: accounts.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields };
         let tokens: Vec<TokenChange> = tokens.iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
@@ -418,7 +443,7 @@ mod tests {
 
         // One transaction holding two steps (as RELEASE + OPEN often do): its compute units are the
         // two together, so neither step's average may count them.
-        let both = Tx { signature: "bundle", program: "prog", slot: 999, block_time: Some(86_999), ok: true, payer: "x", fee: 5000, compute_units: Some(900_000), payer_delta: -5000 };
+        let both = Tx { signature: "bundle", program: "prog", slot: 999, block_time: Some(86_999), ok: true, payer: "x", fee: 5000, compute_units: Some(900_000), payer_delta: -5000, log_cut: false };
         let ix = |name: &str| Ix { name: name.into(), tag: 0, accounts: [("request".to_string(), json!("A"))].into_iter().collect(), fields: None };
         add_tx(&mut db, &both, &[ix("RELEASE"), ix("OPEN")], &[], &[]).unwrap();
 
@@ -472,6 +497,68 @@ mod tests {
         assert_eq!(role("requester")["requests"], json!(4));
     }
 
+    /// Plan step 1.4: a request whose first seat stays silent is opened again (upstream's `Reopen`) and
+    /// a second seat, with a second prover, answers it. Each seat has its own attempt in its record, and
+    /// so has each prover; the request itself was released.
+    #[test]
+    fn a_reopened_request_gives_each_seat_the_attempt_it_served() {
+        let mut db = db::open(":memory:").unwrap();
+        // (what, its accounts, who paid, the seat logged silent)
+        let steps: &[(&str, &[(&str, &str)], &str, Option<&str>)] = &[
+            ("CREATE_REQUEST", &[("requester", "rq"), ("request", "A")], "rq", None),
+            ("COMMIT", &[("submitter", "p1"), ("request", "A"), ("seat", "S1")], "p1", None),
+            ("REOPEN", &[("request", "A"), ("prover_token", "PT")], "x", Some("S1")),
+            ("COMMIT", &[("submitter", "p2"), ("request", "A"), ("seat", "S2")], "p2", None),
+            ("RELEASE", &[("payer", "x"), ("request", "A"), ("seat", "S2")], "x", None),
+            ("SETTLE", &[("request", "A"), ("seat", "S2")], "x", None),
+            // B: its one attempt ends at Reopen, and nobody tries again. It expires with no seat at
+            // fault for the end, and the settlement names a stranger's account as the seat.
+            ("CREATE_REQUEST", &[("requester", "rq"), ("request", "B")], "rq", None),
+            ("COMMIT", &[("submitter", "p1"), ("request", "B"), ("seat", "S1")], "p1", None),
+            ("REOPEN", &[("request", "B"), ("prover_token", "PT")], "x", Some("S1")),
+            ("SETTLE", &[("request", "B"), ("seat", "zzz")], "x", None),
+        ];
+        for (n, (name, acc, payer, silent)) in steps.iter().enumerate() {
+            let t = Tx { signature: &format!("r{n}"), program: "prog", slot: n as u64, block_time: Some(86_400), ok: true, payer, fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false };
+            let ix = Ix { name: name.to_string(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None };
+            let request = acc.iter().find(|(k, _)| *k == "request").unwrap().1;
+            let silent: Vec<Silent> = silent.iter().map(|s| Silent { request: request.into(), seat: s.to_string() }).collect();
+            add_tx(&mut db, &t, &[ix], &[], &silent).unwrap();
+        }
+        let (_, s) = compute(&db).unwrap();
+        let seats: Vec<_> = section(&s, "seats").iter().map(|r| (r["seat"].as_str().unwrap(), r["sealed"].as_i64().unwrap(), r["released"].as_i64().unwrap())).collect();
+        assert_eq!(seats, [("S1", 2, 0), ("S2", 1, 1)]);
+        let days: Vec<_> = section(&s, "seat_days").iter().map(|r| (r["seat"].as_str().unwrap(), r["released"].as_i64().unwrap(), r["silent"].as_i64().unwrap())).collect();
+        assert_eq!(days, [("S1", 0, 2), ("S2", 1, 0)]);
+        let request = |r: &str| section(&s, "requests").iter().find(|x| x["request"] == json!(r)).map(|x| (x["outcome"].clone(), x["seat"].clone())).unwrap();
+        assert_eq!(request("A"), (json!("released: the seat released the key"), json!("S2")));
+        assert_eq!(request("B"), (json!("expired without a release"), json!("S1")));
+        let provers: Vec<_> = section(&s, "provers").iter().map(|r| (r["prover"].as_str().unwrap(), r["requests"].as_i64().unwrap(), r["released"].as_i64().unwrap(), r["transactions"].as_f64().unwrap())).collect();
+        assert_eq!(provers, [("p1", 2, 0, 1.0), ("p2", 1, 1, 1.0)]);
+        // Both provers of A count as provers, and the request is counted once for those who paid beside them.
+        let cost = |role: &str| section(&s, "costs").iter().find(|r| r["role"] == json!(role)).map(|r| (r["requests"].clone(), r["transactions"].clone())).unwrap();
+        assert_eq!(cost("prover"), (json!(2), json!(1.5)));
+        assert_eq!(cost("someone else"), (json!(2), json!(2.5)));
+    }
+
+    /// Anyone may settle, beside instructions that log until the node cuts the log: the program's silent
+    /// event is then lost. The seat must not pass for one that was never at fault.
+    #[test]
+    fn a_settlement_whose_log_was_cut_is_not_called_faultless() {
+        let mut db = db::open(":memory:").unwrap();
+        for (n, (name, request, log_cut)) in [("COMMIT", "A", false), ("SETTLE", "A", true), ("CREATE_REQUEST", "B", false), ("SETTLE", "B", true), ("CREATE_REQUEST", "C", true)].iter().enumerate() {
+            let t = Tx { signature: &format!("c{n}"), program: "prog", slot: n as u64, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: *log_cut };
+            let ix = Ix { name: name.to_string(), tag: 0, accounts: [("request".to_string(), json!(request)), ("seat".to_string(), json!("S"))].into_iter().collect(), fields: None };
+            add_tx(&mut db, &t, &[ix], &[], &[]).unwrap();
+        }
+        let (summary, s) = compute(&db).unwrap();
+        let outcome = |r: &str| section(&s, "requests").iter().find(|x| x["request"] == json!(r)).unwrap()["outcome"].clone();
+        assert_eq!(outcome("A"), json!("expired: reason not known (log cut)"));
+        // Nothing was committed for B: no seat could be silent, whatever the log held.
+        assert_eq!(outcome("B"), json!("expired without a release"));
+        assert_eq!(summary["cut_logs"], json!(2));
+    }
+
     /// Seats grouped by the owner that created them: a seat with no answered request still counts as
     /// the owner's, and a failed CreateSeat naming someone else's seat changes nothing.
     #[test]
@@ -517,7 +604,7 @@ mod tests {
         let mut step = |db: &mut Connection, ok: bool, payer: &str, name: &str, acc: &[(&str, &str)], fields: Option<Value>| {
             n += 1;
             let sig = format!("p{n}");
-            let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -7000 };
+            let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -7000, log_cut: false };
             let ix = Ix { name: name.into(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields };
             let tokens = [TokenChange { account: "tok".into(), mint: MINT.into(), decimals: 6, delta: 1 }];
             add_tx(db, &t, &[ix], if name == "SETTLE" { &tokens } else { &[] }, &[]).unwrap();
@@ -623,7 +710,7 @@ mod tests {
         let mut db = db::open(":memory:").unwrap();
         tx(&mut db, 1, true, "rq", "CREATE_REQUEST", &[("requester", "rq"), ("request", "A")], &[]);
         for (i, request) in ["B", "C", "D"].iter().enumerate() {
-            let t = Tx { signature: &format!("evil{i}"), program: "prog", slot: 10 + i as u64, block_time: Some(86_400), ok: true, payer: "evil", fee: 5000, compute_units: Some(1), payer_delta: -5000 };
+            let t = Tx { signature: &format!("evil{i}"), program: "prog", slot: 10 + i as u64, block_time: Some(86_400), ok: true, payer: "evil", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false };
             let acc = [("request", *request), ("escrow", "E"), ("prover_token", "EVIL"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT"), ("mint", MINT)];
             let ix = Ix { name: "SETTLE".into(), tag: 12, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None };
             // B and C: the stranger's own mint, as much as fits. D: the real one, from its own pocket,
@@ -646,7 +733,7 @@ mod tests {
         for i in 0..3u64 {
             let r = format!("R{i}");
             for (j, name) in ["CREATE_REQUEST", "COMMIT"].iter().enumerate() {
-                let t = Tx { signature: &format!("h{i}{j}"), program: "prog", slot: i, block_time: None, ok: true, payer: "evil", fee: u32::MAX.into(), compute_units: None, payer_delta: i64::MIN / 4 };
+                let t = Tx { signature: &format!("h{i}{j}"), program: "prog", slot: i, block_time: None, ok: true, payer: "evil", fee: u32::MAX.into(), compute_units: None, payer_delta: i64::MIN / 4, log_cut: false };
                 let fee = if i == 0 { u64::MAX } else { i64::MAX as u64 };
                 let fields = (j == 0).then(|| json!({ "url": "https://x/\0\u{202e}<script>alert(1)</script>\"'&", "prover_fee": fee, "seat_fee": fee }));
                 let ix = Ix { name: name.to_string(), tag: 0, accounts: [("request", r.as_str()), ("requester", "rq"), ("submitter", "pv")].iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields };

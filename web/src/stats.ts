@@ -70,6 +70,7 @@ const OUTCOME_SHORT: Record<string, string> = {
   "released: the seat released the key": "released",
   "expired without a release": "expired",
   "expired: the seat stayed silent": "seat silent",
+  "expired: reason not known (log cut)": "log cut",
   "not settled yet": "open",
 };
 
@@ -77,6 +78,7 @@ const OUTCOME_TONE: Record<string, string> = {
   "released: the seat released the key": "good",
   "expired without a release": "warn",
   "expired: the seat stayed silent": "bad",
+  "expired: reason not known (log cut)": "warn",
 };
 
 function draw(s: Stats) {
@@ -87,11 +89,15 @@ function draw(s: Stats) {
   const utc = (t: number) => `${new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
   const ageDays = Math.floor((Date.now() / 1000 - num(sum.last_read)) / 86_400);
   const left = num(sum.pending);
+  const cut = num(sum.cut_logs);
+  // A page under archive/ is frozen on purpose.
+  const archived = location.pathname.includes("/archive/");
   $("updated").textContent = `chain read ${utc(num(sum.last_read))}`;
   $("last-tx").textContent = utc(num(sum.last_time));
   const late = [
-    ageDays >= 1 ? `The chain was last read ${ageDays === 1 ? "over a day" : `${ageDays} days`} ago: anything newer is missing here.` : "",
+    ageDays >= 1 && !archived ? `The chain was last read ${ageDays === 1 ? "over a day" : `${ageDays} days`} ago: anything newer is missing here.` : "",
     left > 0 ? `${fmt(left)} known ${left === 1 ? "transaction is" : "transactions are"} not read yet: the endpoint did not return ${left === 1 ? "it" : "them"}.` : "",
+    cut > 0 ? `In ${fmt(cut)} ${cut === 1 ? "transaction" : "transactions"} that ended an attempt the node cut the log: a seat's silence there would be missing below.` : "",
   ].filter(Boolean);
   $("late").textContent = late.join(" ");
   $("late").hidden = late.length === 0;

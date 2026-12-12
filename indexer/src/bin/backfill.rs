@@ -9,8 +9,13 @@
 //! token balance changes; a transaction already there is not read again, so a second run only adds
 //! what is new. Instruction names and account lists come from `layouts.json`, generated from the
 //! wire crate (`scripts/gen-layouts.sh`).
+//!
+//! For the program `indexer/deployment.json` names, it asks the chain whether it still runs the
+//! build this decoder was made for. If another was deployed at the same address, it reads what the old
+//! one did and stops with an error: `docs/REDEPLOY.md`.
 
 use pqtlsn_explorer_indexer::db::{self, Tx};
+use pqtlsn_explorer_indexer::deploy::{self, Plan};
 use pqtlsn_explorer_indexer::ledger::{self, LAYOUTS};
 use pqtlsn_explorer_indexer::rpc::{call, Res};
 use serde_json::{json, Value};
@@ -50,15 +55,16 @@ fn run() -> Res<()> {
     // An index made before the program's silent events were kept: read its settlements again, once.
     let settles = db::settles_to_reread(&db)?;
     if !settles.is_empty() {
-        eprintln!("{} settlements to read again for the program's silent events", settles.len());
+        eprintln!("{} settlements to read again for their logs", settles.len());
     }
     for (id, sig) in &settles {
         let tx = call(&rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
         std::thread::sleep(PAUSE);
         if tx.is_null() {
-            return Err(format!("{sig}: not returned by the endpoint; run again to finish reading the silent events"));
+            return Err(format!("{sig}: not returned by the endpoint; run again to finish reading the settlements' logs"));
         }
-        db::set_silent(&db, *id, &ledger::read(&tx, &program, &layouts).silent)?;
+        let r = ledger::read(&tx, &program, &layouts);
+        db::set_silent(&db, *id, &r.silent, r.log_cut)?;
     }
     db::silent_read(&db)?;
 
@@ -102,6 +108,22 @@ fn run() -> Res<()> {
         before = sigs.last().and_then(|s| s["signature"].as_str()).map(String::from);
     }
     sigs.reverse();
+    // Asked after the list, so that no listed transaction can be newer than the answer.
+    let deployment: Value = serde_json::from_str(deploy::DEPLOYMENT).map_err(|e| e.to_string())?;
+    // Another program (a local validator's) has no expected deployment.
+    let plan = if deployment["program"] == json!(program) {
+        let expected = deployment["deploy_slot"].as_u64().ok_or("indexer/deployment.json: no deploy_slot")?;
+        let plan = deploy::plan(expected, deploy::deploy_slot(&rpc, &program)?)?;
+        Some((expected, plan))
+    } else {
+        None
+    };
+    if let Some((slot, _)) = &plan {
+        db::set_build(&db, *slot, layouts["rev"].as_str().ok_or("layouts.json: no rev")?)?;
+    }
+    if let Some((_, Plan::Before(slot))) = plan {
+        sigs.retain(|s| s["slot"].as_u64().is_some_and(|at| at < slot));
+    }
     eprintln!("{} transactions to read", sigs.len());
 
     let mut n_tx = 0;
@@ -112,6 +134,9 @@ fn run() -> Res<()> {
         } else {
             n_missed += 1;
         }
+    }
+    if let Some((_, Plan::Before(slot))) = plan {
+        return Err(format!("another build was deployed at {program} in slot {slot}: {n_tx} transactions before it read, nothing after it. Follow docs/REDEPLOY.md"));
     }
     db::set_last_read(&db, listed_at)?;
     let n_pending = db::pending(&db)?.len();
@@ -140,6 +165,7 @@ fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &
         fee: r.fee,
         compute_units: r.compute_units,
         payer_delta: r.payer_delta,
+        log_cut: r.log_cut,
     };
     db::add_tx(db, &t, &r.ixs, &r.tokens, &r.silent)?;
     for ix in &r.ixs {

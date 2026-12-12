@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS tx (
     payer         TEXT NOT NULL,
     fee           INTEGER NOT NULL,
     compute_units INTEGER,
-    payer_delta   INTEGER NOT NULL
+    payer_delta   INTEGER NOT NULL,
+    -- The node cut the transaction's log short: events the program logged may be missing.
+    log_cut       INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS ix (
     tx        INTEGER NOT NULL REFERENCES tx(id),
@@ -72,6 +74,12 @@ CREATE TABLE IF NOT EXISTS silent (
 CREATE TABLE IF NOT EXISTS pending (
     signature TEXT PRIMARY KEY
 );
+-- Which upstream commit the transactions from a slot on were decoded with (the program can be
+-- upgraded in place: `deploy.rs`), up to the next row's slot.
+CREATE TABLE IF NOT EXISTS build (
+    from_slot INTEGER PRIMARY KEY,
+    rev       TEXT NOT NULL
+);
 -- When `backfill` last read the program's whole list of signatures (Unix time): one row.
 CREATE TABLE IF NOT EXISTS last_read (
     id   INTEGER PRIMARY KEY CHECK (id = 0),
@@ -90,6 +98,13 @@ pub fn open(path: &str) -> Res<Connection> {
         .map_err(|e| e.to_string())?;
     if !has_fields {
         db.execute_batch("ALTER TABLE ix ADD COLUMN fields TEXT").map_err(|e| e.to_string())?;
+    }
+    // The same for `tx.log_cut`.
+    let has_cut: bool = db
+        .query_row("SELECT COUNT(*) > 0 FROM pragma_table_info('tx') WHERE name = 'log_cut'", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if !has_cut {
+        db.execute_batch("ALTER TABLE tx ADD COLUMN log_cut INTEGER NOT NULL DEFAULT 0").map_err(|e| e.to_string())?;
     }
     Ok(db)
 }
@@ -119,6 +134,11 @@ pub fn set_last_read(db: &Connection, time: i64) -> Res<()> {
     db.execute("INSERT INTO last_read (id, time) VALUES (0, ?1) ON CONFLICT (id) DO UPDATE SET time = ?1", [time]).map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// From `slot` on, the program is the build of upstream's `rev`.
+pub fn set_build(db: &Connection, slot: u64, rev: &str) -> Res<()> {
+    db.execute("INSERT INTO build (from_slot, rev) VALUES (?1, ?2) ON CONFLICT (from_slot) DO UPDATE SET rev = ?2", params![slot, rev]).map(|_| ()).map_err(|e| e.to_string())
+}
+
 pub struct Tx<'a> {
     pub signature: &'a str,
     pub program: &'a str,
@@ -129,6 +149,7 @@ pub struct Tx<'a> {
     pub fee: u64,
     pub compute_units: Option<u64>,
     pub payer_delta: i64,
+    pub log_cut: bool,
 }
 
 pub struct Ix {
@@ -158,9 +179,9 @@ pub struct TokenChange {
 pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], silent: &[Silent]) -> Res<()> {
     let s = db.transaction().map_err(|e| e.to_string())?;
     s.execute(
-        "INSERT INTO tx (signature, program, slot, block_time, ok, payer, fee, compute_units, payer_delta)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![t.signature, t.program, t.slot, t.block_time, t.ok, t.payer, t.fee, t.compute_units, t.payer_delta],
+        "INSERT INTO tx (signature, program, slot, block_time, ok, payer, fee, compute_units, payer_delta, log_cut)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![t.signature, t.program, t.slot, t.block_time, t.ok, t.payer, t.fee, t.compute_units, t.payer_delta, t.log_cut],
     )
     .map_err(|e| e.to_string())?;
     let id = s.last_insert_rowid();
@@ -192,11 +213,11 @@ fn add_silent(db: &Connection, tx: i64, silent: &[Silent]) -> Res<()> {
     Ok(())
 }
 
-/// An index made before `silent` existed: its settlements, to read again once for their events
-/// (`user_version` 0). Empty once `silent_read` has run.
+/// An index made before `silent` (`user_version` 0) or `tx.log_cut` (1) existed: its settlements, to
+/// read again once for their logs. Empty once `silent_read` has run.
 pub fn settles_to_reread(db: &Connection) -> Res<Vec<(i64, String)>> {
     let v: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-    if v >= 1 {
+    if v >= 2 {
         return Ok(Vec::new());
     }
     let mut q = db
@@ -206,14 +227,15 @@ pub fn settles_to_reread(db: &Connection) -> Res<Vec<(i64, String)>> {
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
-/// The events of a transaction read again.
-pub fn set_silent(db: &Connection, tx: i64, silent: &[Silent]) -> Res<()> {
+/// The events of a transaction read again, and whether its log was cut.
+pub fn set_silent(db: &Connection, tx: i64, silent: &[Silent], log_cut: bool) -> Res<()> {
+    db.execute("UPDATE tx SET log_cut = ?2 WHERE id = ?1", params![tx, log_cut]).map_err(|e| e.to_string())?;
     add_silent(db, tx, silent)
 }
 
 /// Every settlement has been read for its events: new ones are read with them.
 pub fn silent_read(db: &Connection) -> Res<()> {
-    db.execute_batch("PRAGMA user_version = 1").map_err(|e| e.to_string())
+    db.execute_batch("PRAGMA user_version = 2").map_err(|e| e.to_string())
 }
 
 /// Transactions with a CreateRequest whose fields are not filled in (read before `ix.fields`
@@ -268,6 +290,34 @@ pub fn add_change(db: &Connection, program: &str, address: &str, slot: u64, lamp
 mod tests {
     use super::*;
 
+    /// An index from before `tx.log_cut`: it opens, its settlements are read again once, and the mark
+    /// lands on the right transaction.
+    #[test]
+    fn an_older_index_reads_its_settlements_again_once() {
+        let path = std::env::temp_dir().join(format!("pqtlsn-explorer-old-{}.db", std::process::id()));
+        let path = path.to_str().unwrap();
+        let mut db = open(path).unwrap();
+        let ix = || Ix { name: "SETTLE".into(), tag: 12, accounts: serde_json::Map::new(), fields: None };
+        for sig in ["S1", "S2"] {
+            let t = Tx { signature: sig, program: "P", slot: 1, block_time: Some(1), ok: true, payer: "A", fee: 1, compute_units: None, payer_delta: -1, log_cut: false };
+            add_tx(&mut db, &t, &[ix()], &[], &[]).unwrap();
+        }
+        db.execute_batch("ALTER TABLE tx DROP COLUMN log_cut; PRAGMA user_version = 1").unwrap();
+        drop(db);
+        let db = open(path).unwrap();
+        let again = settles_to_reread(&db).unwrap();
+        assert_eq!(again.len(), 2);
+        set_silent(&db, again[1].0, &[], true).unwrap();
+        silent_read(&db).unwrap();
+        assert!(settles_to_reread(&db).unwrap().is_empty());
+        let cut: Vec<String> = db.prepare("SELECT signature FROM tx WHERE log_cut").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(cut, ["S2"]);
+        drop(db);
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{end}"));
+        }
+    }
+
     /// A signature the endpoint did not return stays pending until its transaction is kept.
     #[test]
     fn pending_until_kept() {
@@ -276,7 +326,7 @@ mod tests {
         add_pending(&db, "S2").unwrap();
         add_pending(&db, "S1").unwrap();
         assert_eq!(pending(&db).unwrap(), ["S1", "S2"]);
-        let t = Tx { signature: "S1", program: "P", slot: 1, block_time: Some(1), ok: true, payer: "A", fee: 5000, compute_units: Some(1), payer_delta: -5000 };
+        let t = Tx { signature: "S1", program: "P", slot: 1, block_time: Some(1), ok: true, payer: "A", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false };
         add_tx(&mut db, &t, &[], &[], &[]).unwrap();
         assert_eq!(pending(&db).unwrap(), ["S2"]);
         assert!(has_tx(&db, "S1").unwrap());

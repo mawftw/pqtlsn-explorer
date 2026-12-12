@@ -23,6 +23,8 @@ pub struct Read {
     pub tokens: Vec<TokenChange>,
     /// The program's own record of a seat that never released (its `pqtlsn/silent` event).
     pub silent: Vec<Silent>,
+    /// The node cut the log short (it keeps about 10 kB a transaction), so an event may be missing.
+    pub log_cut: bool,
 }
 
 pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
@@ -40,6 +42,8 @@ pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
         ixs: program_instructions(tx, &keys, program, layouts),
         tokens: token_changes(tx, &keys),
         silent: silent_events(tx, program, layouts),
+        // The validator's own line; a program's lines always start with `Program `.
+        log_cut: meta["logMessages"].as_array().into_iter().flatten().any(|l| l == "Log truncated"),
     }
 }
 
@@ -209,6 +213,22 @@ mod tests {
         assert!(f["deadline_slot"].as_u64().unwrap() > r.slot);
         // Other instructions carry no fields.
         assert!(r.ixs.iter().filter(|i| i.name != "CREATE_REQUEST").all(|i| i.fields.is_none()));
+    }
+
+    /// A node that cuts a log ends it with its own line, and the events after the cut are gone. A program
+    /// that logs the same words does not count as a cut: its lines start with `Program log:`.
+    #[test]
+    fn a_cut_log_is_marked_and_a_program_cannot_fake_one() {
+        let path = format!("{}/tests/fixtures/settle_silent.json", env!("CARGO_MANIFEST_DIR"));
+        let mut tx: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let whole = read(&tx, PROGRAM, &layouts);
+        assert_eq!((whole.silent.len(), whole.log_cut), (1, false));
+        tx["meta"]["logMessages"] = json!(["Program log: Log truncated"]);
+        assert!(!read(&tx, PROGRAM, &layouts).log_cut);
+        tx["meta"]["logMessages"] = json!([format!("Program {PROGRAM} invoke [1]"), "Log truncated"]);
+        let cut = read(&tx, PROGRAM, &layouts);
+        assert_eq!((cut.silent.len(), cut.log_cut), (0, true));
     }
 
     #[test]

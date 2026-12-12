@@ -38,7 +38,8 @@
         on-chain, and released when the seat releases the key; anyone may then open the response to its
         conclusion (fulfilled, unanswered, no answer or faulted), which the request account holds and the ledger
         does not log, so this page does not tell those apart. "The seat stayed silent" is the program's own
-        record (<code>pqtlsn/silent</code>) of a seat that never released.
+        record (<code>pqtlsn/silent</code>) of a seat that never released. Where the node cut that record short,
+        the page says that the reason is not known.
       </p>
       <div id="outcomes" class="bars"></div>
 
@@ -58,9 +59,9 @@
 
       <h2>Seats</h2>
       <p class="note">
-        Of the settled requests each seat answered for, how many it released; the rest the program itself
-        logged as silent (its <code>pqtlsn/silent</code> event). A request that expired before any commit is
-        not the seat's fault and is not counted. Upstream's explorer shows
+        Of the attempts each seat answered for, how many it released; the rest the program itself logged as
+        silent (its <code>pqtlsn/silent</code> event). A request opened again after a silent seat counts once for
+        each seat that tried. One that expired before any commit is not a seat's fault and is not counted. Upstream's explorer shows
         each seat's events live; this is the same record added up over the whole history.
       </p>
       <div class="table-wrap">
@@ -70,8 +71,8 @@
         </table>
       </div>
       <p class="note legend">
-        Last 30 days, one square a day, by the day a request settled:
-        <span class="day good"></span> every sealed request released,
+        Last 30 days, one square a day, by the day the seat released or was logged silent:
+        <span class="day good"></span> every one released,
         <span class="day bad"></span> at least one left silent,
         <span class="day"></span> none. On a computer, hover a square for its counts.
       </p>
