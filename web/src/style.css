@@ -66,6 +66,7 @@ h2 { font-family: var(--display); font-weight: 400; font-size: 24px; margin: 36p
 .stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .stat span { display: block; color: var(--ink-dim); font-size: 14px; }
 .stat b { display: block; font-family: var(--display); font-weight: 400; font-size: 32px; margin-top: 2px; }
+.late { color: var(--rose); font-size: 14px; margin: 0 0 16px; max-width: 70ch; }
 .note { color: var(--ink-faint); font-size: 14px; margin: 0 0 12px; max-width: 70ch; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }

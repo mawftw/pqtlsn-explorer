@@ -53,7 +53,8 @@ SELECT (SELECT COUNT(*) FROM tx) AS transactions, (SELECT COUNT(*) FROM req) AS 
        (SELECT COUNT(DISTINCT seat) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'CREATE_SEAT') AS seats,
        (SELECT GROUP_CONCAT(DISTINCT program) FROM tx) AS program,
        (SELECT MIN(block_time) FROM tx) AS first_time, (SELECT MAX(block_time) FROM tx) AS last_time,
-       (SELECT MAX(slot) FROM tx) AS last_slot
+       (SELECT MAX(slot) FROM tx) AS last_slot,
+       (SELECT time FROM last_read) AS last_read, (SELECT COUNT(*) FROM pending) AS pending
 ";
 
 const PER_DAY: &str = "
@@ -128,17 +129,30 @@ GROUP BY 1, 2 ORDER BY 1, 2
 ";
 
 /// A settlement's token accounts by role; an account that fills two roles in one settlement (a
-/// requester that is its own prover) cannot be split, and is left out.
+/// requester that is its own prover) cannot be split, and is left out. What the escrow still held of
+/// a prover's bond is what earlier CLAIMs put in, less what earlier settlements paid out (one that
+/// only ends a lapsed claim returns the bond alone); the prover's payment is that bond first, and
+/// the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
 const FEES: &str = "
-WITH s AS (SELECT ix.tx, accounts FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'SETTLE'),
+WITH s AS (SELECT ix.tx, ix.request, slot, accounts FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'SETTLE'),
+moves AS (SELECT DISTINCT i.request, i.tx, t.slot FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name IN ('CLAIM', 'SETTLE')),
+held AS (SELECT s.tx, SUM(c.delta) AS bond
+         FROM s JOIN moves m ON m.request = s.request AND (m.slot, m.tx) < (s.slot, s.tx)
+         JOIN token_change c ON c.tx = m.tx AND c.account = json_extract(s.accounts, '$.escrow')
+         GROUP BY s.tx),
 r AS (SELECT tx, 'prover' AS role, json_extract(accounts, '$.prover_token') AS account FROM s
       UNION ALL SELECT tx, 'seat owner', json_extract(accounts, '$.seat_owner_token') FROM s
       UNION ALL SELECT tx, 'builder', json_extract(accounts, '$.builder_token') FROM s
       UNION ALL SELECT tx, 'requester refund', json_extract(accounts, '$.requester_token') FROM s),
-single AS (SELECT * FROM r WHERE (tx, account) IN (SELECT tx, account FROM r GROUP BY 1, 2 HAVING COUNT(*) = 1))
-SELECT role, c.mint AS mint, c.decimals AS decimals, COUNT(*) AS settlements, SUM(c.delta) AS amount
-FROM single JOIN token_change c USING (tx, account) WHERE c.delta > 0
-GROUP BY role, c.mint ORDER BY 5 DESC
+single AS (SELECT * FROM r WHERE (tx, account) IN (SELECT tx, account FROM r GROUP BY 1, 2 HAVING COUNT(*) = 1)),
+paid AS (SELECT role, c.mint, c.decimals, c.delta,
+                CASE WHEN role = 'prover' THEN MIN(c.delta, MAX(0, COALESCE(held.bond, 0))) ELSE 0 END AS bond
+         FROM single JOIN token_change c USING (tx, account) LEFT JOIN held USING (tx) WHERE c.delta > 0)
+SELECT role, mint, decimals, COUNT(*) AS settlements, SUM(delta - bond) AS amount
+FROM paid WHERE delta > bond GROUP BY role, mint
+UNION ALL
+SELECT 'prover''s bond, returned', mint, decimals, COUNT(*), SUM(bond) FROM paid WHERE bond > 0 GROUP BY mint
+ORDER BY 5 DESC
 ";
 
 /// Every transaction a request took, failed ones too (a failed transaction still pays its fee), by
@@ -228,7 +242,7 @@ fn run() -> Res<()> {
             "seats" => println!("Seats: of the settled requests the seat answered for, how many it released (the rest the program logged as silent)"),
             "owners" => println!("Seats by owner (the key that created them; one operator may hold several): seats, seats that answered a request, released of the settled requests they answered"),
             "seat_days" => println!("Seats by day (last 30 days): released / left silent"),
-            "fees" => println!("Fees paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
+            "fees" => println!("Paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
             "provers" => println!("Provers (the COMMIT's submitter): requests, asked itself, released, prover fee offered, and per request the SOL it paid"),
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
             _ => println!("Compute units per step"),
@@ -262,7 +276,7 @@ fn run() -> Res<()> {
                 "seat_days" => println!("  {}  {}  {} / {}", text(&g("seat")), text(&g("day")), int(&g("released")), int(&g("silent"))),
                 "fees" => {
                     let units = num(&g("amount")) / 10f64.powf(num(&g("decimals")));
-                    println!("  {:<17} {units:>14.2}  in {:>3} settlements  (mint {})", text(&g("role")), int(&g("settlements")), text(&g("mint")));
+                    println!("  {:<24} {units:>14.2}  in {:>3} settlements  (mint {})", text(&g("role")), int(&g("settlements")), text(&g("mint")));
                 }
                 "provers" => println!(
                     "  {}  {:>3} requests ({} its own), {:>3} released, offered {:.2}, per request {:.1} tx, fees {:.6} SOL, net {:+.6} SOL, {:.0} CU",
@@ -534,5 +548,58 @@ mod tests {
         let (_, s) = compute(&db).unwrap();
         let roles: Vec<&Value> = section(&s, "fees").iter().map(|r| &r["role"]).collect();
         assert_eq!(roles, vec![&json!("seat owner")]);
+    }
+
+    /// A pool prover under the response check posts a bond when it claims and gets it back at
+    /// settlement: that is not a fee. A lapsed claim's settlement returns the bond alone and the
+    /// request waits for another claim; a faulted prover gets nothing, its bond is the requester's.
+    #[test]
+    fn a_returned_bond_is_not_counted_as_a_fee() {
+        let mut db = db::open(":memory:").unwrap();
+        let mut n = 0;
+        let mut step = |db: &mut Connection, name: &str, request: &str, tok: &[(&str, i64)]| {
+            n += 1;
+            let escrow = format!("E-{request}");
+            let acc = [("request", request), ("escrow", &escrow), ("prover_token", "PT"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT")];
+            let tok: Vec<(&str, i64)> = tok.iter().map(|(a, d)| (if *a == "E" { escrow.as_str() } else { *a }, *d)).collect();
+            // Only SETTLE names its token accounts; the others are told apart by the request alone.
+            tx(db, n, true, "x", name, if name == "SETTLE" { &acc } else { &acc[..1] }, &tok);
+        };
+        // A: no bond. The whole payment is the fee.
+        step(&mut db, "CREATE_REQUEST", "A", &[("RT", -24), ("E", 24)]);
+        step(&mut db, "CLAIM", "A", &[]);
+        step(&mut db, "SETTLE", "A", &[("E", -24), ("PT", 20), ("OT", 3), ("BT", 1)]);
+        // B: claimed and lapsed (the bond alone comes back), claimed again, then served.
+        step(&mut db, "CREATE_REQUEST", "B", &[("RT", -24), ("E", 24)]);
+        step(&mut db, "CLAIM", "B", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "SETTLE", "B", &[("E", -4), ("PT", 4)]);
+        step(&mut db, "CLAIM", "B", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "SETTLE", "B", &[("E", -28), ("PT", 24), ("OT", 3), ("BT", 1)]);
+        // C: faulted. The requester gets its escrow back and the prover's bond.
+        step(&mut db, "CREATE_REQUEST", "C", &[("RT", -24), ("E", 24)]);
+        step(&mut db, "CLAIM", "C", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "SETTLE", "C", &[("E", -28), ("RT", 28)]);
+
+        let (_, s) = compute(&db).unwrap();
+        let row = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| (r["amount"].clone(), r["settlements"].clone()));
+        assert_eq!(row("prover"), Some((json!(40), json!(2))));
+        assert_eq!(row("prover's bond, returned"), Some((json!(8), json!(2))));
+        assert_eq!(row("seat owner"), Some((json!(6), json!(2))));
+        assert_eq!(row("builder"), Some((json!(2), json!(2))));
+        assert_eq!(row("requester refund"), Some((json!(28), json!(1))));
+    }
+
+    /// The page must tell "nothing happened" from "we stopped looking": when the chain was last
+    /// read, and how many transactions the endpoint has not returned yet.
+    #[test]
+    fn the_summary_says_when_the_chain_was_read_and_what_is_left() {
+        let db = db::open(":memory:").unwrap();
+        let (before, _) = compute(&db).unwrap();
+        assert_eq!((&before["last_read"], &before["pending"]), (&Value::Null, &json!(0)));
+        db::set_last_read(&db, 100).unwrap();
+        db::set_last_read(&db, 200).unwrap();
+        db::add_pending(&db, "S1").unwrap();
+        let (after, _) = compute(&db).unwrap();
+        assert_eq!((&after["last_read"], &after["pending"]), (&json!(200), &json!(1)));
     }
 }

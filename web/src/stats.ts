@@ -82,7 +82,18 @@ function draw(s: Stats) {
   const sum = s.summary;
   $("program").textContent = String(sum.program ?? "…");
   $("slot").textContent = fmt(num(sum.last_slot));
-  $("updated").textContent = `data up to ${new Date(num(sum.last_time) * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  // When the chain was last read, apart from its newest transaction: no news is not the same as not looking.
+  const utc = (t: number) => `${new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const ageDays = Math.floor((Date.now() / 1000 - num(sum.last_read)) / 86_400);
+  const left = num(sum.pending);
+  $("updated").textContent = `chain read ${utc(num(sum.last_read))}`;
+  $("last-tx").textContent = utc(num(sum.last_time));
+  const late = [
+    ageDays >= 1 ? `The chain was last read ${ageDays === 1 ? "over a day" : `${ageDays} days`} ago: anything newer is missing here.` : "",
+    left > 0 ? `${fmt(left)} known ${left === 1 ? "transaction is" : "transactions are"} not read yet: the endpoint did not return ${left === 1 ? "it" : "them"}.` : "",
+  ].filter(Boolean);
+  $("late").textContent = late.join(" ");
+  $("late").hidden = late.length === 0;
   $("n-requests").textContent = fmt(num(sum.requests));
   $("n-seats").textContent = fmt(num(sum.seats));
   $("n-tx").textContent = fmt(num(sum.transactions));

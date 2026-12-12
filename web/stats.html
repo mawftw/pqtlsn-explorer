@@ -20,8 +20,10 @@
       <p class="meta">
         <span>cluster <b>devnet</b></span>
         <span>program <b id="program" class="mono">…</b></span>
-        <span>last slot <b id="slot" class="mono">…</b></span>
+        <span>last transaction <b id="last-tx" class="mono">…</b></span>
+        <span>slot <b id="slot" class="mono">…</b></span>
       </p>
+      <p id="late" class="late" role="status" hidden></p>
 
       <section class="stats">
         <div class="stat"><span>Requests</span><b id="n-requests">…</b></div>
@@ -123,11 +125,12 @@
       </p>
       <div id="steps" class="bars"></div>
 
-      <h2>Fees paid at settlement</h2>
+      <h2>Paid at settlement</h2>
       <p class="note">
         Measured from token balance changes, not from the amounts a request offered. A token account that fills two
-        roles in one settlement (a requester proving its own request) cannot be split, and is left out. Devnet
-        DREGG is a test token.
+        roles in one settlement (a requester proving its own request) cannot be split, and is left out. A prover that
+        claims a checked request posts a bond and gets it back here, which is not a fee; the bond of one whose
+        response failed the check goes to the requester, and is in its refund. Devnet DREGG is a test token.
       </p>
       <div class="table-wrap">
         <table>

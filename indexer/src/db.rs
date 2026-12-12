@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS silent (
 CREATE TABLE IF NOT EXISTS pending (
     signature TEXT PRIMARY KEY
 );
+-- When `backfill` last read the program's whole list of signatures (Unix time): one row.
+CREATE TABLE IF NOT EXISTS last_read (
+    id   INTEGER PRIMARY KEY CHECK (id = 0),
+    time INTEGER NOT NULL
+);
 ";
 
 pub fn open(path: &str) -> Res<Connection> {
@@ -107,6 +112,11 @@ pub fn pending(db: &Connection) -> Res<Vec<String>> {
     let mut q = db.prepare("SELECT signature FROM pending ORDER BY rowid").map_err(|e| e.to_string())?;
     let rows = q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// The index holds every transaction the endpoint listed at `time`, but those `pending`.
+pub fn set_last_read(db: &Connection, time: i64) -> Res<()> {
+    db.execute("INSERT INTO last_read (id, time) VALUES (0, ?1) ON CONFLICT (id) DO UPDATE SET time = ?1", [time]).map(|_| ()).map_err(|e| e.to_string())
 }
 
 pub struct Tx<'a> {

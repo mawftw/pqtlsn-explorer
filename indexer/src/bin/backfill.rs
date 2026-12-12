@@ -74,6 +74,7 @@ fn run() -> Res<()> {
 
     // Signatures come newest first, a page of up to 1000 at a time; stop at the first page that
     // reaches transactions already kept.
+    let listed_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs() as i64;
     let mut sigs: Vec<Value> = Vec::new();
     let mut before: Option<String> = None;
     loop {
@@ -112,6 +113,7 @@ fn run() -> Res<()> {
             n_missed += 1;
         }
     }
+    db::set_last_read(&db, listed_at)?;
     let n_pending = db::pending(&db)?.len();
     eprintln!("{n_tx} transactions read; {n_missed} not returned by the endpoint, {n_pending} left to read again");
     Ok(())
