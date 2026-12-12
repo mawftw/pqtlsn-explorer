@@ -305,8 +305,8 @@ and a ruleset on `main` against deletion and force-pushes.
 `scripts/security-check.py` checks all of this again, plus who has access, what outsiders sent, the last workflow
 runs, the published page, upstream's devnet program id, and known advisories for every locked crate and npm
 package. It is read-only and exits 1 when something needs a look. Tried against an old lock file, a broken login
-and all-bad answers: it reported each. The maintainer does not want to follow alerts: a scheduled Claude task runs
-the script on Mondays and Thursdays, fixes what it can in this repository, and speaks up only when it needs a decision.
+and all-bad answers: it reported each. The maintainer does not want to follow alerts: run the script
+at the start of every session and handle what it finds. Running it on a schedule is not set up yet.
 
 ## Next
 
