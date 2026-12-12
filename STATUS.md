@@ -149,6 +149,13 @@ _Last updated: 2026-12-10_
 - **Elsewhere.** Only `dregg-winter-workshop` (panzk sem_vm, dsig-binfield) and `dsig-v2` moved; nothing
   else on Solana.
 
+## Hardening, 2026-12-12
+
+- Fonts are served from the site (Fontsource packages, OFL-1.1, Latin only), not Google Fonts: the page
+  makes no request to another host. The archive's page loses its Google Fonts links too (system fonts).
+- The workflow grants `contents: read` to all jobs and `pages`/`id-token: write` only to the deploy job,
+  and every action is pinned to a commit SHA (the tag in a comment). Bump the SHAs by hand.
+
 ## Provers, 2026-12-12
 
 - `stats` section `provers` and a "Provers" table: per prover (the `COMMIT` submitter), its requests, how
@@ -242,8 +249,6 @@ _Last updated: 2026-12-10_
      compare the endpoint's signature count with `tx`.
    - An index from before the `tx` cost columns (payer, fee, compute_units, payer_delta) is not
      migrated; only local copies that old exist.
-   - Self-host the fonts (Google Fonts sees every visitor); give the build job `contents: read` only and
-     `pages`/`id-token` to the deploy job; pin actions to commit SHAs.
 
 ## Where upstream's explorer is behind us (noted; we wait, we do not send it)
 

@@ -1,4 +1,10 @@
 /* Colors and type from dregg.net (css/site.css): night when the system is dark, paper when light. */
+/* The fonts are served from this site (Fontsource, OFL-1.1), not from Google Fonts, so no third party sees
+   who reads the page. Latin only, the weights the page uses. */
+@import "@fontsource/gloock/latin-400.css";
+@import "@fontsource/league-spartan/latin-400.css";
+@import "@fontsource/league-spartan/latin-500.css";
+@import "@fontsource/league-spartan/latin-600.css";
 :root {
   color-scheme: dark;
   --bg: #0b0a10;
