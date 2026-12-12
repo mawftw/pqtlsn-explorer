@@ -272,10 +272,40 @@ api.open-meteo.com complete no post-quantum group.
   `CLAIM`, not recomputed from the terms. Devnet: provers were paid 4,000 test DREGG in fees for 2 requests and
   got 315 of bond back. The archive's table had 630 of bonds inside its 18,630; its page carries a correction.
 
+## Security check, 2026-12-12
+
+Checked: the whole git history (210 file versions, all messages) for keys and personal data; npm and crate
+advisories; GitHub's settings; the workflows; the page in a browser with hostile data; the parser and the
+statistics with hostile transactions. Found and fixed:
+
+- **One transaction could have stopped the page.** Anyone may settle a request, and the program checks a role's
+  token account only when it pays it. A stranger could name its own account and move a worthless token of its
+  own into it beside the settlement: in the fees table as a payment, and with large amounts an integer
+  overflow that failed `stats` on every later run. A settlement now counts only in the mint it names, and only if its
+  accounts gained exactly what its escrow paid out. Neither deployment's numbers change: nobody had done it.
+- **SQLite** (RUSTSEC-2026-0459, reading uninitialized memory from a crafted file): `rusqlite` 0.37 to 0.44.
+- **The page** now has a content security policy: it runs and loads only its own files. Markup in chain data
+  was already shown as plain text; the policy is a second barrier.
+- **Workflows**: no token left in the checkout, no install scripts from npm, time limits. A flood of
+  transactions is read for an hour per run and continued in the next.
+- The network test failed once under load (its fake server closed with the request half read); fixed.
+
+Clean: no secret or personal data in the history, no npm advisory, no repository secrets, deploy keys, webhooks
+or other collaborators, read-only default token for workflows.
+
+Known and open:
+
+- A settlement's log can be cut short (10 KB per transaction) by noise in the same transaction, which would hide
+  the program's `pqtlsn/silent` event, and so a seat's silence. Handle it with the seat work in PLAN 1.4.
+- GitHub's own protections for the repository are off (secret scanning and push protection, dependency alerts,
+  private vulnerability reports, a rule against force-pushing `main`): the maintainer's decision.
+
 ## Next
 
 The full plan, in order and with what "done" means for each step, is in [`PLAN.md`](PLAN.md).
-Done so far: 1.1, 1.2, and 1.5's fees table; 1.3 but for the job on the laptop. Next: that job, then phase 2. Below are the details it refers to.
+Done so far: 1.1, 1.2, 1.5's fees table, and 1.3 (its seven-day check runs to 2026-12-19). A job on the
+maintainer's laptop starts the workflow at login and every six hours while it is on; remove it once GitHub's
+schedule works or a host does it. Next: phase 2. Below are the details the plan refers to.
 
 0. Check that a scheduled run of the workflow lands. As of 2026-12-12 02:30 UTC none ever has (19 hours,
    two cron expressions, disabled and re-enabled at 01:13); manual runs all succeed. Nothing on our side

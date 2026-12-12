@@ -22,7 +22,8 @@ const fmt = (n: number, digits = 0) => n.toLocaleString("en-US", { minimumFracti
 
 function el(tag: string, attrs: Record<string, string> = {}, ...kids: (Node | string)[]): HTMLElement {
   const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  // A style through the DOM, not as an attribute: the page's policy allows no inline styles.
+  for (const [k, v] of Object.entries(attrs)) k === "style" ? (e.style.cssText = v) : e.setAttribute(k, v);
   e.append(...kids);
   return e;
 }

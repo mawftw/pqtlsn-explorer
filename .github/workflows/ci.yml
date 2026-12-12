@@ -12,8 +12,12 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The job never pushes: leave no token behind for the code it runs.
+          persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Tests
         run: cargo test -p pqtlsn-explorer-indexer
@@ -25,7 +29,7 @@ jobs:
       - name: Type-check and build the page
         working-directory: web
         run: |
-          npm ci
+          npm ci --ignore-scripts
           # Only the stats page: the live page imports the wasm decoder, not built here.
           npx tsc --noEmit --ignoreConfig --strict --target es2022 --lib es2022,dom src/stats.ts
           PAGES=1 npx vite build

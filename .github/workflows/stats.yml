@@ -29,8 +29,12 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The job never pushes: leave no token behind for the code it runs.
+          persist-credentials: false
       - name: Stop if upstream moved the devnet program
         run: |
           # A redeploy gets a new id; reading the old one would keep publishing a stale page without a word.
@@ -73,6 +77,9 @@ jobs:
       - name: Test before reading, so a broken decoder never reaches the page
         run: cargo test -q -p pqtlsn-explorer-indexer
       - name: Read new transactions into the index
+        # Anyone can send the program many transactions: read for an hour at most, keep what was read,
+        # and go on from there in the next run.
+        timeout-minutes: 60
         run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$PROGRAM" --db index.db > /dev/null
       # Also when the backfill failed midway: what it read is kept, and the next run goes on from there.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -90,7 +97,7 @@ jobs:
       - name: Build the page
         working-directory: web
         run: |
-          npm ci
+          npm ci --ignore-scripts
           # Type-check only the stats page: the live page imports the wasm decoder, not built here.
           npx tsc --noEmit --ignoreConfig --strict --target es2022 --lib es2022,dom src/stats.ts
           PAGES=1 npx vite build
