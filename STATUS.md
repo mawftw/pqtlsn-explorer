@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-10_
+_Last updated: 2026-12-12_
 
 ## Where we are
 
@@ -260,6 +260,9 @@ api.open-meteo.com complete no post-quantum group.
 4. dregg's open issues: mostly deep node work in a large Lean and Rust code base; not a first step for us.
 
 ## Next
+
+The full plan, in order and with what "done" means for each step, is in [`PLAN.md`](PLAN.md) (a draft until the
+maintainer approves it). Below are the details it refers to.
 
 0. Check that a scheduled run of the workflow lands. As of 2026-12-12 02:30 UTC none ever has (19 hours,
    two cron expressions, disabled and re-enabled at 01:13); manual runs all succeed. Nothing on our side
