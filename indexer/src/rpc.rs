@@ -117,8 +117,14 @@ mod tests {
         let t = std::thread::spawn(move || {
             for i in 0..3 {
                 let (mut c, _) = server.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = c.read(&mut buf);
+                // The whole request, to the end of its JSON: closing with part of it unread resets the
+                // connection, and the answer can be lost.
+                let (mut req, mut buf) = (Vec::new(), [0u8; 4096]);
+                while !req.ends_with(b"}") {
+                    let n = c.read(&mut buf).unwrap();
+                    assert!(n > 0, "the request ended early");
+                    req.extend_from_slice(&buf[..n]);
+                }
                 let body = r#"{"jsonrpc":"2.0","id":1,"result":42}"#;
                 match i {
                     0 => write!(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap(),

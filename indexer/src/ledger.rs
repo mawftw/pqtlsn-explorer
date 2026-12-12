@@ -224,4 +224,38 @@ mod tests {
         assert!(r.fee > 0);
         assert_eq!(r.payer_delta, -(r.fee as i64));
     }
+
+    /// Anyone can send the program any bytes: whatever an instruction's data and accounts are, reading
+    /// the transaction must not panic, or one transaction would stop the index for good.
+    #[test]
+    fn any_instruction_data_is_read_without_a_panic() {
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let path = format!("{}/tests/fixtures/create.json", env!("CARGO_MANIFEST_DIR"));
+        let tx: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let keys: Vec<String> = account_keys(&tx).into_iter().map(String::from).collect();
+        let ours = keys.iter().position(|k| k == PROGRAM).unwrap() as u64;
+        let at = tx["transaction"]["message"]["instructions"].as_array().unwrap().iter().position(|i| i["programIdIndex"] == json!(ours)).unwrap();
+        let real = bs58::decode(tx["transaction"]["message"]["instructions"][at]["data"].as_str().unwrap()).into_vec().unwrap();
+        // A fixed seed: a failure repeats.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for n in 0..3_000u64 {
+            let mut data = match n % 3 {
+                // The real CreateRequest, cut short or with bytes changed.
+                0 => real[..(rnd() as usize) % (real.len() + 1)].to_vec(),
+                1 => real.clone(),
+                // Every tag, with random bytes behind it.
+                _ => { let len = (rnd() % 600) as usize; std::iter::once((n % 256) as u8).chain((0..len).map(|_| rnd() as u8)).collect() }
+            };
+            if n % 3 == 1 {
+                for _ in 0..1 + rnd() % 4 { let i = (rnd() as usize) % data.len(); data[i] = rnd() as u8; }
+            }
+            let mut t = tx.clone();
+            t["transaction"]["message"]["instructions"][at]["data"] = json!(bs58::encode(&data).into_string());
+            if n % 5 == 0 { t["transaction"]["message"]["instructions"][at]["accounts"] = json!([rnd() % 300, 0, rnd()]); }
+            t["meta"]["logMessages"] = json!([format!("Program {PROGRAM} invoke [1]"), "Program data: cHF0bHNuL3NpbGVudA== AA== !!", "Program", "", format!("Program {PROGRAM} success")]);
+            let r = read(&t, PROGRAM, &layouts);
+            assert!(r.silent.is_empty());
+        }
+    }
 }

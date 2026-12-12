@@ -17,7 +17,7 @@ pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "9846e742d
 base64 = { version = "0.22", optional = true }
 bs58 = { version = "0.5", optional = true }
 # `bundled`: SQLite is compiled in, nothing to install.
-rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"], optional = true }
 serde_json = { version = "1", optional = true }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }
 ureq = { version = "2.12", default-features = false, features = ["json", "tls"], optional = true }

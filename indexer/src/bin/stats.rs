@@ -133,21 +133,33 @@ GROUP BY 1, 2 ORDER BY 1, 2
 /// a prover's bond is what earlier CLAIMs put in, less what earlier settlements paid out (one that
 /// only ends a lapsed claim returns the bond alone); the prover's payment is that bond first, and
 /// the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
+///
+/// Anyone may settle, and the program checks a role's token account only when it pays it. So a
+/// settlement counts only in the mint it names (which the program does check), only if none of its
+/// role accounts lost tokens, and only if they gained exactly what its escrow paid out: tokens moved
+/// into a named account beside the settlement are not fees.
 const FEES: &str = "
-WITH s AS (SELECT ix.tx, ix.request, slot, accounts FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'SETTLE'),
+WITH s AS (SELECT ix.tx, ix.request, slot, accounts, json_extract(accounts, '$.escrow') AS escrow, json_extract(accounts, '$.mint') AS mint
+           FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'SETTLE'),
 moves AS (SELECT DISTINCT i.request, i.tx, t.slot FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name IN ('CLAIM', 'SETTLE')),
 held AS (SELECT s.tx, SUM(c.delta) AS bond
          FROM s JOIN moves m ON m.request = s.request AND (m.slot, m.tx) < (s.slot, s.tx)
-         JOIN token_change c ON c.tx = m.tx AND c.account = json_extract(s.accounts, '$.escrow')
+         JOIN token_change c ON c.tx = m.tx AND c.account = s.escrow AND c.mint = s.mint
          GROUP BY s.tx),
-r AS (SELECT tx, 'prover' AS role, json_extract(accounts, '$.prover_token') AS account FROM s
-      UNION ALL SELECT tx, 'seat owner', json_extract(accounts, '$.seat_owner_token') FROM s
-      UNION ALL SELECT tx, 'builder', json_extract(accounts, '$.builder_token') FROM s
-      UNION ALL SELECT tx, 'requester refund', json_extract(accounts, '$.requester_token') FROM s),
-single AS (SELECT * FROM r WHERE (tx, account) IN (SELECT tx, account FROM r GROUP BY 1, 2 HAVING COUNT(*) = 1)),
-paid AS (SELECT role, c.mint, c.decimals, c.delta,
+r AS (SELECT tx, mint, 'prover' AS role, json_extract(accounts, '$.prover_token') AS account FROM s
+      UNION SELECT tx, mint, 'seat owner', json_extract(accounts, '$.seat_owner_token') FROM s
+      UNION SELECT tx, mint, 'builder', json_extract(accounts, '$.builder_token') FROM s
+      UNION SELECT tx, mint, 'requester refund', json_extract(accounts, '$.requester_token') FROM s),
+gained AS (SELECT tx, SUM(delta) AS total, MIN(delta) AS least
+           FROM (SELECT DISTINCT tx, mint, account FROM r) JOIN token_change c USING (tx, mint, account) GROUP BY tx),
+paid_out AS (SELECT tx, -SUM(delta) AS total
+             FROM (SELECT DISTINCT tx, mint, escrow AS account FROM s) JOIN token_change c USING (tx, mint, account) GROUP BY tx),
+sound AS (SELECT tx FROM gained JOIN paid_out USING (tx) WHERE gained.total = paid_out.total AND least > 0),
+single AS (SELECT * FROM r WHERE tx IN (SELECT tx FROM sound)
+           AND (tx, account) IN (SELECT tx, account FROM r GROUP BY 1, 2 HAVING COUNT(*) = 1)),
+paid AS (SELECT role, mint, c.decimals, c.delta,
                 CASE WHEN role = 'prover' THEN MIN(c.delta, MAX(0, COALESCE(held.bond, 0))) ELSE 0 END AS bond
-         FROM single JOIN token_change c USING (tx, account) LEFT JOIN held USING (tx) WHERE c.delta > 0)
+         FROM single JOIN token_change c USING (tx, mint, account) LEFT JOIN held USING (tx))
 SELECT role, mint, decimals, COUNT(*) AS settlements, SUM(delta - bond) AS amount
 FROM paid WHERE delta > bond GROUP BY role, mint
 UNION ALL
@@ -393,7 +405,7 @@ mod tests {
         step(&mut db, true, "x", "RELEASE", &[("payer", "x"), ("request", "A"), ("seat", "S")], &[]);
         step(&mut db, false, "x", "RELEASE", &[("payer", "x"), ("request", "B"), ("seat", "S")], &[]);
         let settle = |r: &'static str| -> Vec<(&'static str, &'static str)> {
-            vec![("request", r), ("escrow", "E"), ("seat", "S"), ("prover_token", "PT"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT")]
+            vec![("request", r), ("escrow", "E"), ("seat", "S"), ("prover_token", "PT"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT"), ("mint", MINT)]
         };
         step(&mut db, true, "x", "SETTLE", &settle("A"), &[("E", -3_000_000), ("PT", 2_000_000), ("OT", 1_000_000)]);
         // B's seat never released: the program logs it as silent.
@@ -543,7 +555,7 @@ mod tests {
     fn a_token_account_with_two_roles_in_one_settlement_is_left_out_of_fees() {
         let mut db = db::open(":memory:").unwrap();
         tx(&mut db, 1, true, "rq", "CREATE_REQUEST", &[("payer", "rq"), ("request", "A"), ("seat", "S")], &[]);
-        let acc = [("request", "A"), ("escrow", "E"), ("prover_token", "SAME"), ("requester_token", "SAME"), ("seat_owner_token", "OT")];
+        let acc = [("request", "A"), ("escrow", "E"), ("prover_token", "SAME"), ("requester_token", "SAME"), ("seat_owner_token", "OT"), ("mint", MINT)];
         tx(&mut db, 2, true, "x", "SETTLE", &acc, &[("E", -3), ("SAME", 2), ("OT", 1)]);
         let (_, s) = compute(&db).unwrap();
         let roles: Vec<&Value> = section(&s, "fees").iter().map(|r| &r["role"]).collect();
@@ -560,7 +572,7 @@ mod tests {
         let mut step = |db: &mut Connection, name: &str, request: &str, tok: &[(&str, i64)]| {
             n += 1;
             let escrow = format!("E-{request}");
-            let acc = [("request", request), ("escrow", &escrow), ("prover_token", "PT"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT")];
+            let acc = [("request", request), ("escrow", &escrow), ("prover_token", "PT"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT"), ("mint", MINT)];
             let tok: Vec<(&str, i64)> = tok.iter().map(|(a, d)| (if *a == "E" { escrow.as_str() } else { *a }, *d)).collect();
             // Only SETTLE names its token accounts; the others are told apart by the request alone.
             tx(db, n, true, "x", name, if name == "SETTLE" { &acc } else { &acc[..1] }, &tok);
@@ -601,5 +613,48 @@ mod tests {
         db::add_pending(&db, "S1").unwrap();
         let (after, _) = compute(&db).unwrap();
         assert_eq!((&after["last_read"], &after["pending"]), (&json!(200), &json!(1)));
+    }
+
+    /// Anyone may settle, and the program checks a role's token account only when it pays it: a stranger
+    /// can name its own account as the prover's and move tokens into it in the same transaction, its
+    /// own worthless mint or the real one. Neither may reach the fees, and no amount may stop the stats.
+    #[test]
+    fn a_stranger_s_transfers_beside_a_settlement_are_not_fees() {
+        let mut db = db::open(":memory:").unwrap();
+        tx(&mut db, 1, true, "rq", "CREATE_REQUEST", &[("requester", "rq"), ("request", "A")], &[]);
+        for (i, request) in ["B", "C", "D"].iter().enumerate() {
+            let t = Tx { signature: &format!("evil{i}"), program: "prog", slot: 10 + i as u64, block_time: Some(86_400), ok: true, payer: "evil", fee: 5000, compute_units: Some(1), payer_delta: -5000 };
+            let acc = [("request", *request), ("escrow", "E"), ("prover_token", "EVIL"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT"), ("mint", MINT)];
+            let ix = Ix { name: "SETTLE".into(), tag: 12, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None };
+            // B and C: the stranger's own mint, as much as fits. D: the real one, from its own pocket,
+            // which leaves D out whole: what is whose can no longer be told.
+            let (mint, delta) = if *request == "D" { (MINT, 500) } else { ("FAKE", i64::MAX) };
+            let change = |account: &str, mint: &str, delta: i64| TokenChange { account: account.into(), mint: mint.into(), decimals: 6, delta };
+            let tokens = [change("E", MINT, -7), change("RT", MINT, 7), change("EVIL", mint, delta)];
+            add_tx(&mut db, &t, &[ix], &tokens, &[]).unwrap();
+        }
+        let (_, s) = compute(&db).unwrap();
+        let fees = section(&s, "fees");
+        assert_eq!(fees.iter().map(|r| (r["role"].as_str().unwrap(), r["mint"].as_str().unwrap(), r["amount"].as_i64().unwrap())).collect::<Vec<_>>(), [("requester refund", MINT, 14)]);
+    }
+
+    /// A request's terms are whatever its creator wrote: the largest fees, markup and control
+    /// characters in the URL. The stats must still come out, and as valid JSON.
+    #[test]
+    fn hostile_terms_do_not_stop_the_stats() {
+        let mut db = db::open(":memory:").unwrap();
+        for i in 0..3u64 {
+            let r = format!("R{i}");
+            for (j, name) in ["CREATE_REQUEST", "COMMIT"].iter().enumerate() {
+                let t = Tx { signature: &format!("h{i}{j}"), program: "prog", slot: i, block_time: None, ok: true, payer: "evil", fee: u32::MAX.into(), compute_units: None, payer_delta: i64::MIN / 4 };
+                let fee = if i == 0 { u64::MAX } else { i64::MAX as u64 };
+                let fields = (j == 0).then(|| json!({ "url": "https://x/\0\u{202e}<script>alert(1)</script>\"'&", "prover_fee": fee, "seat_fee": fee }));
+                let ix = Ix { name: name.to_string(), tag: 0, accounts: [("request", r.as_str()), ("requester", "rq"), ("submitter", "pv")].iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields };
+                add_tx(&mut db, &t, &[ix], &[], &[]).unwrap();
+            }
+        }
+        let (_, s) = compute(&db).unwrap();
+        assert_eq!(section(&s, "requests").len(), 3);
+        assert_eq!(section(&s, "provers").len(), 1);
     }
 }
