@@ -30,8 +30,10 @@ first: it names the new program and the commit it was built from.
    solana program show <new program> --url https://api.devnet.solana.com
    ```
 4. **Replace the test fixtures** (`indexer/tests/fixtures/`) with transactions of the new program, saved from
-   `getTransaction` at `finalized`: a settlement, one with a silent seat, a creation, a failed one, and one that only
+   `getTransaction` at `finalized`: a settlement, one with a silent seat, a creation (a pool request and one its
+   requester proves; `create` in `ledger.rs`'s tests makes them up until then), a failed one, and one that only
    mentions the program. Update the program id, and the data account, in the tests that name them.
+   `reopened.json` is upstream's own test run of the program, not devnet's, and stays.
 5. **Read it locally and compare.** `backfill` and `stats` into a new file under `.local/`. Check a few requests against
    upstream's explorer: outcome, seat, fees.
 6. Push, then `gh workflow run stats`, look at the page, run `scripts/security-check.py`.
@@ -50,4 +52,9 @@ is left for the new decoder.
 - Deploy, upgrade at the same id and close, with upstream's program at `9846e74` on a local validator: `backfill` read the
   first build, stopped at the upgrade twice in a row, went on after `deployment.json` changed, and read the closed
   program to its end.
-- Not rehearsed: a build whose layouts differ, on a live cluster. Upstream's `main` does not compile today.
+- The layouts of upstream's `0e45890`, on this branch: the decoder reads the transactions of upstream's test
+  `reopen_returns_the_bond` (its program, run in LiteSVM) and gives both seats, the outcomes and every amount as
+  that test asserts them.
+- Not rehearsed: the new layouts on a live cluster or with a real prover and seat. Upstream's `0e45890` does not
+  compile as a whole (its commit message says so), so `indexer/layouts.json` here comes from its generator run
+  with the one missing function of `pqtlsn-mpc` stubbed, which the layouts do not use.

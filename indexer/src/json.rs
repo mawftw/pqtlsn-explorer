@@ -31,10 +31,9 @@ pub fn describe_data(data: &[u8]) -> Value {
         });
     }
     match decode_seat(data) {
-        Some(Seat::Open { owner, epoch, expiry }) => json!({
+        Some(Seat { owner, epoch, expiry }) => json!({
             "kind": "seat", "owner": b58(&owner), "epoch": epoch, "expiry": expiry,
         }),
-        Some(Seat::Closed { owner }) => json!({ "kind": "seat_closed", "owner": b58(&owner) }),
         None => json!({ "kind": "other", "len": data.len() }),
     }
 }

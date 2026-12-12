@@ -9,12 +9,10 @@ if [ "$HEAD" != "$REV" ]; then
   echo "reference/pqtlsn is at $HEAD, indexer pins $REV: check out the pinned commit first" >&2
   exit 1
 fi
-# The tag of the event the program logs for a seat that never released: defined in the program
-# crate, not the wire crate, so read from its source at the same commit.
-SILENT=$(grep -o 'pub const SILENT_EVENT: &\[u8\] = b"[^"]*"' reference/pqtlsn/sol/program/src/process.rs | grep -o 'b"[^"]*"' | tr -d 'b"')
-if [ -z "$SILENT" ]; then echo "SILENT_EVENT not found in sol/program/src/process.rs" >&2; exit 1; fi
+# Run upstream's generator rather than take its committed explorer/layouts.json, which can lag behind the
+# code (at 0e45890 its COMMIT lacks an account).
 # The wire crate lives in upstream's `sol` workspace (sol/wire) since be439d1.
 (cd reference/pqtlsn/sol && cargo run -q -p pqtlsn-sol-wire --example layouts -- --json) \
-  | python3 -I -c 'import json,sys; d=json.load(sys.stdin); json.dump({"rev": sys.argv[1], "tags": d["tags"], "accounts": d["accounts"], "silent_event": sys.argv[2]}, sys.stdout, indent=1); print()' "$REV" "$SILENT" \
+  | python3 -I -c 'import json,sys; d=json.load(sys.stdin); json.dump({"rev": sys.argv[1], "tags": d["tags"], "accounts": d["accounts"], "silent_event": d["silent_event"]["tag"]}, sys.stdout, indent=1); print()' "$REV" \
   > indexer/layouts.json
 echo "indexer/layouts.json from $REV"

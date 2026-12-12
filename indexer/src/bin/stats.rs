@@ -153,9 +153,8 @@ GROUP BY 1, 2 ORDER BY 1, 2
 
 /// A settlement's token accounts by role; an account that fills two roles in one settlement (a
 /// requester that is its own prover) cannot be split, and is left out. What the escrow still held of
-/// a prover's bond is what earlier CLAIMs put in, less what earlier settlements paid out (one that
-/// only ends a lapsed claim returns the bond alone); the prover's payment is that bond first, and
-/// the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
+/// a prover's bond is what earlier COMMITs put in, less what earlier REOPENs gave back; the prover's
+/// payment is that bond first, and the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
 ///
 /// Anyone may settle, and the program checks a role's token account only when it pays it. So a
 /// settlement counts only in the mint it names (which the program does check), only if none of its
@@ -164,7 +163,7 @@ GROUP BY 1, 2 ORDER BY 1, 2
 const FEES: &str = "
 WITH s AS (SELECT ix.tx, ix.request, slot, accounts, json_extract(accounts, '$.escrow') AS escrow, json_extract(accounts, '$.mint') AS mint
            FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'SETTLE'),
-moves AS (SELECT DISTINCT i.request, i.tx, t.slot FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name IN ('CLAIM', 'SETTLE')),
+moves AS (SELECT DISTINCT i.request, i.tx, t.slot FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name IN ('COMMIT', 'REOPEN', 'SETTLE')),
 held AS (SELECT s.tx, SUM(c.delta) AS bond
          FROM s JOIN moves m ON m.request = s.request AND (m.slot, m.tx) < (s.slot, s.tx)
          JOIN token_change c ON c.tx = m.tx AND c.account = s.escrow AND c.mint = s.mint
@@ -382,6 +381,7 @@ fn rows(db: &Connection, sql: &str) -> Res<Rows> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pqtlsn_explorer_indexer::ledger;
     use pqtlsn_explorer_indexer::db::{add_tx, Ix, Silent, TokenChange, Tx};
 
     const MINT: &str = "mint";
@@ -541,6 +541,36 @@ mod tests {
         assert_eq!(cost("someone else"), (json!(2), json!(2.5)));
     }
 
+    /// Upstream's own program at the pinned commit, run by its test `reopen_returns_the_bond` in LiteSVM,
+    /// each transaction saved as `getTransaction` gives it (only the uploads are left out). Request one: the
+    /// first seat stays silent, the request is opened again, the second seat answers. Request two: its one
+    /// seat stays silent and nobody else may serve it.
+    #[test]
+    fn the_program_s_own_reopen_is_read_as_it_happened() {
+        const PROGRAM: &str = "BcGQUH7bqpdZuDGgUuDFgSAmKw2bjynjj4e29g34JJdz";
+        let layouts: Value = serde_json::from_str(ledger::LAYOUTS).unwrap();
+        let txs: Vec<Value> = serde_json::from_str(include_str!("../../tests/fixtures/reopened.json")).unwrap();
+        let mut db = db::open(":memory:").unwrap();
+        for (n, tx) in txs.iter().enumerate() {
+            let r = ledger::read(tx, PROGRAM, &layouts);
+            let t = Tx { signature: &format!("sig{n}"), program: PROGRAM, slot: r.slot, block_time: r.block_time, ok: r.ok, payer: &r.payer, fee: r.fee, compute_units: r.compute_units, payer_delta: r.payer_delta, log_cut: r.log_cut };
+            add_tx(&mut db, &t, &r.ixs, &r.tokens, &r.silent).unwrap();
+        }
+        let (_, s) = compute(&db).unwrap();
+        let seats: Vec<_> = section(&s, "seats").iter().map(|r| (r["sealed"].clone(), r["released"].clone())).collect();
+        assert_eq!(seats, [(json!(2), json!(0)), (json!(1), json!(1))]);
+        let outcomes: Vec<_> = section(&s, "requests").iter().map(|r| r["outcome"].as_str().unwrap()).collect();
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes.contains(&"released: the seat released the key") && outcomes.contains(&"expired without a release"), "{outcomes:?}");
+        // The amounts upstream's test asserts: the fee, the second prover's bond, and all of request two back.
+        let fee = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
+        assert_eq!(fee("prover"), Some(json!(1_000_000)));
+        assert_eq!(fee("prover's bond, returned"), Some(json!(105_000)));
+        assert_eq!(fee("seat owner"), Some(json!(100_000)));
+        assert_eq!(fee("builder"), Some(json!(55_000)));
+        assert_eq!(fee("requester refund"), Some(json!(1_155_000)));
+    }
+
     /// Anyone may settle, beside instructions that log until the node cuts the log: the program's silent
     /// event is then lost. The seat must not pass for one that was never at fault.
     #[test]
@@ -649,9 +679,9 @@ mod tests {
         assert_eq!(roles, vec![&json!("seat owner")]);
     }
 
-    /// A pool prover under the response check posts a bond when it claims and gets it back at
-    /// settlement: that is not a fee. A lapsed claim's settlement returns the bond alone and the
-    /// request waits for another claim; a faulted prover gets nothing, its bond is the requester's.
+    /// A pool prover under the response check posts a bond with its commitment and gets it back at
+    /// settlement: that is not a fee. Reopening an attempt returns the bond alone and the request
+    /// waits for another commitment; a faulted prover gets nothing, its bond is the requester's.
     #[test]
     fn a_returned_bond_is_not_counted_as_a_fee() {
         let mut db = db::open(":memory:").unwrap();
@@ -666,23 +696,24 @@ mod tests {
         };
         // A: no bond. The whole payment is the fee.
         step(&mut db, "CREATE_REQUEST", "A", &[("RT", -24), ("E", 24)]);
-        step(&mut db, "CLAIM", "A", &[]);
+        step(&mut db, "COMMIT", "A", &[]);
         step(&mut db, "SETTLE", "A", &[("E", -24), ("PT", 20), ("OT", 3), ("BT", 1)]);
-        // B: claimed and lapsed (the bond alone comes back), claimed again, then served.
+        // B: committed and reopened (the bond alone comes back), committed again, then served.
         step(&mut db, "CREATE_REQUEST", "B", &[("RT", -24), ("E", 24)]);
-        step(&mut db, "CLAIM", "B", &[("PT", -4), ("E", 4)]);
-        step(&mut db, "SETTLE", "B", &[("E", -4), ("PT", 4)]);
-        step(&mut db, "CLAIM", "B", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "COMMIT", "B", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "REOPEN", "B", &[("E", -4), ("PT", 4)]);
+        step(&mut db, "COMMIT", "B", &[("PT", -4), ("E", 4)]);
         step(&mut db, "SETTLE", "B", &[("E", -28), ("PT", 24), ("OT", 3), ("BT", 1)]);
         // C: faulted. The requester gets its escrow back and the prover's bond.
         step(&mut db, "CREATE_REQUEST", "C", &[("RT", -24), ("E", 24)]);
-        step(&mut db, "CLAIM", "C", &[("PT", -4), ("E", 4)]);
+        step(&mut db, "COMMIT", "C", &[("PT", -4), ("E", 4)]);
         step(&mut db, "SETTLE", "C", &[("E", -28), ("RT", 28)]);
 
         let (_, s) = compute(&db).unwrap();
         let row = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| (r["amount"].clone(), r["settlements"].clone()));
         assert_eq!(row("prover"), Some((json!(40), json!(2))));
-        assert_eq!(row("prover's bond, returned"), Some((json!(8), json!(2))));
+        // B's first bond came back at the Reopen, not at a settlement.
+        assert_eq!(row("prover's bond, returned"), Some((json!(4), json!(1))));
         assert_eq!(row("seat owner"), Some((json!(6), json!(2))));
         assert_eq!(row("builder"), Some((json!(2), json!(2))));
         assert_eq!(row("requester refund"), Some((json!(28), json!(1))));

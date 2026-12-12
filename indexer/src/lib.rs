@@ -25,6 +25,7 @@ pub struct Request {
     pub nonce: u64,
     pub requester: [u8; 32],
     pub seat: [u8; 32],
+    /// The submitter of the commitment it holds; zero while it is open.
     pub prover: [u8; 32],
     pub prover_fee: u64,
     pub seat_fee: u64,
@@ -37,11 +38,12 @@ pub struct Request {
     pub value: Option<String>,
 }
 
-/// A seat account (`PQSLSEA*`), decoded. A closed seat keeps only its owner.
+/// A seat account (`PQSLSEA*`), decoded. A closed seat's account is gone.
 #[derive(Debug, Clone)]
-pub enum Seat {
-    Open { owner: [u8; 32], epoch: u32, expiry: u64 },
-    Closed { owner: [u8; 32] },
+pub struct Seat {
+    pub owner: [u8; 32],
+    pub epoch: u32,
+    pub expiry: u64,
 }
 
 /// `None` unless all 8 magic bytes match the request layout and the account is long enough for it.
@@ -58,7 +60,7 @@ pub fn decode_request(data: &[u8]) -> Option<Request> {
         nonce: u64_at(data, rq::NONCE)?,
         requester: key_at(data, rq::REQUESTER)?,
         seat: key_at(data, rq::SEAT)?,
-        prover: key_at(data, rq::PROVER)?,
+        prover: key_at(data, rq::SUBMITTER)?,
         prover_fee: u64_at(data, rq::PROVER_FEE)?,
         seat_fee: u64_at(data, rq::SEAT_FEE)?,
         created_slot: u64_at(data, rq::CREATED_SLOT)?,
@@ -70,16 +72,10 @@ pub fn decode_request(data: &[u8]) -> Option<Request> {
     })
 }
 
-/// `None` unless all 8 magic bytes match a current or closed seat of its length.
+/// `None` unless all 8 magic bytes match and the length is the one its key's height gives.
 pub fn decode_seat(data: &[u8]) -> Option<Seat> {
-    let magic = data.get(..8)?;
-    if magic == st::CLOSED_MAGIC && data.len() == st::CLOSED_LEN {
-        return Some(Seat::Closed { owner: key_at(data, st::CLOSED_OWNER)? });
-    }
-    if magic != st::MAGIC || data.len() < st::LEN {
-        return None;
-    }
-    Some(Seat::Open {
+    st::height_of(data)?;
+    Some(Seat {
         owner: key_at(data, st::OWNER)?,
         epoch: u32_at(data, st::EPOCH)?,
         expiry: u64_at(data, st::EXPIRY)?,
@@ -89,7 +85,6 @@ pub fn decode_seat(data: &[u8]) -> Option<Seat> {
 pub fn state_name(state: u8) -> &'static str {
     match state {
         rq::OPEN => "OPEN",
-        rq::CLAIMED => "CLAIMED",
         rq::COMMITTED => "COMMITTED",
         rq::RELEASED => "RELEASED",
         rq::FULFILLED => "FULFILLED",
@@ -143,16 +138,14 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_seat_keeps_its_owner_and_a_wrong_magic_is_refused() {
-        let mut c = vec![0u8; st::CLOSED_LEN];
-        c[..8].copy_from_slice(&st::CLOSED_MAGIC);
-        c[st::CLOSED_OWNER] = 7;
-        assert!(matches!(decode_seat(&c), Some(Seat::Closed { owner }) if owner[0] == 7));
-
-        let mut d = vec![0u8; st::LEN];
+    fn a_seat_of_the_wrong_length_or_magic_is_refused() {
+        let mut d = vec![0u8; st::len(10)];
         d[..8].copy_from_slice(&st::MAGIC);
+        d[st::HEIGHT] = 10;
         d[st::EPOCH..st::EPOCH + 4].copy_from_slice(&3u32.to_le_bytes());
-        assert!(matches!(decode_seat(&d), Some(Seat::Open { epoch: 3, .. })));
+        assert!(matches!(decode_seat(&d), Some(Seat { epoch: 3, .. })));
+        assert!(decode_seat(&d[..d.len() - 1]).is_none());
+        assert!(decode_seat(&d[..8]).is_none());
         d[7] ^= 1;
         assert!(decode_seat(&d).is_none());
     }

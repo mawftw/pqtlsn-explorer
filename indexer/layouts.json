@@ -1,20 +1,19 @@
 {
- "rev": "9846e742dd219dd902ee76d812bc5bca91e5eb03",
+ "rev": "0e45890d06e6f1f810b61ed2ec3ef0205505164a",
  "tags": {
   "CREATE_SEAT": 31,
   "ROTATE_SEAT_ROOT": 32,
-  "CREATE_REQUEST": 47,
-  "CLAIM": 7,
-  "COMMIT": 8,
-  "RELEASE": 33,
+  "CREATE_REQUEST": 50,
+  "COMMIT": 48,
+  "RELEASE": 49,
   "WRITE": 23,
-  "SEAL": 24,
   "OPEN": 25,
   "CLOSE_BUFFER": 26,
   "SETTLE": 12,
   "CLOSE_REQUEST": 13,
   "EXPIRE_SEAT": 34,
-  "CLOSE_SEAT": 35
+  "CLOSE_SEAT": 35,
+  "REOPEN": 51
  },
  "accounts": {
   "CREATE_SEAT": [
@@ -34,37 +33,31 @@
    "requester s",
    "request w",
    "escrow w",
-   "seat",
    "requester_token w",
    "mint",
    "token_program",
    "system",
-   "builder_token"
-  ],
-  "CLAIM": [
-   "prover s",
-   "request w"
+   "builder_token",
+   "template w (pool only)",
+   "results w (more than one request only)",
+   "seat..."
   ],
   "COMMIT": [
    "submitter s",
    "request w",
-   "seat",
+   "seat w",
+   "attestation",
    "buffer w"
   ],
   "RELEASE": [
    "payer s",
    "request w",
-   "seat w"
+   "seat"
   ],
   "WRITE": [
    "submitter s",
    "request",
    "buffer w"
-  ],
-  "SEAL": [
-   "submitter s",
-   "request w",
-   "buffer"
   ],
   "OPEN": [
    "payer s",
@@ -103,6 +96,13 @@
   "CLOSE_SEAT": [
    "owner s w",
    "seat w"
+  ],
+  "REOPEN": [
+   "request w",
+   "escrow w",
+   "prover_token w",
+   "mint",
+   "token_program"
   ]
  },
  "silent_event": "pqtlsn/silent"
