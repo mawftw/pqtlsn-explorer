@@ -10,6 +10,7 @@ interface Stats {
   owners: Row[];
   seat_days: Row[];
   fees: Row[];
+  provers: Row[];
   costs: Row[];
   steps: Row[];
 }
@@ -164,6 +165,24 @@ function draw(s: Stats) {
         {},
         el("td", {}, String(r.role)),
         el("td", { class: "num" }, fmt(num(r.requests))),
+        el("td", { class: "num" }, fmt(num(r.transactions), 1)),
+        el("td", { class: "num value" }, fmt(num(r.fee_lamports) / 1e9, 6)),
+        el("td", { class: "num value" }, fmt(num(r.net_lamports) / 1e9, 6)),
+        el("td", { class: "num" }, fmt(num(r.compute_units))),
+      ),
+    ),
+  );
+
+  $("provers").replaceChildren(
+    ...s.provers.map((r) =>
+      el(
+        "tr",
+        {},
+        el("td", {}, addr(r.prover)),
+        el("td", { class: "num" }, fmt(num(r.requests))),
+        el("td", { class: "num" }, fmt(num(r.self))),
+        el("td", { class: "num" }, fmt(num(r.released))),
+        el("td", { class: "num value" }, fmt(num(r.fee_offered) / 10 ** num(r.decimals), 2)),
         el("td", { class: "num" }, fmt(num(r.transactions), 1)),
         el("td", { class: "num value" }, fmt(num(r.fee_lamports) / 1e9, 6)),
         el("td", { class: "num value" }, fmt(num(r.net_lamports) / 1e9, 6)),

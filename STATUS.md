@@ -149,6 +149,19 @@ _Last updated: 2026-12-10_
 - **Elsewhere.** Only `dregg-winter-workshop` (panzk sem_vm, dsig-binfield) and `dsig-v2` moved; nothing
   else on Solana.
 
+## Provers, 2026-12-12
+
+- `stats` section `provers` and a "Provers" table: per prover (the `COMMIT` submitter), its requests, how
+  many it asked itself, how many the seat released, the prover fee it was offered (others' requests only),
+  and per request the SOL it paid (transactions, fees, net with rent, compute units). Tested
+  (`provers_count_their_requests_and_what_they_paid`). Who is a request's prover and requester is now one
+  view each (`prover_of`, `requester_of`), shared with the cost table.
+- Not shown: what a prover was paid. A self-proving requester's token account is payer and payee, and a
+  pool prover's bond comes back with its fee, so the settlement's token change is not the fee. The SETTLE's
+  outcome and the bond (`rq::bond`, in the request account) would split them; the ledger alone does not.
+- Devnet now: 4 provers. Three prove only their own requests; `9jCY…YZcn` proved 2 others' requests,
+  offered 2,000 test DREGG each. The archive: 8 provers, the same `9jCY…` the only one serving others (12).
+
 ## Seats by owner, 2026-12-12
 
 - `stats` section `owners` and a "Seats by owner" table on the page: per owner key (the account that
@@ -201,8 +214,6 @@ _Last updated: 2026-12-10_
 
 0. Check that a scheduled run of the workflow lands (re-enabled 2026-12-12 with the redeploy work).
 1. Next, from upstream's aims (CLAUDE.md, "What upstream is for"):
-   - **Provers.** Per prover (the `COMMIT` submitter; 8 on devnet): requests served, fees earned, SOL
-     spent. Upstream lists "aggregation over several provers" as missing.
    - Later: the programs built on sol-pqtlsn on devnet (escrow, feeds, sentry, lockfile).
    - Later, on a host that stays up: run an independent seat, or a published notary. dregg's horizon map
      queues "an independently deployed, published notary", and pqtlsn's BUILDING lists "a public notary

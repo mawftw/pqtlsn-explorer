@@ -85,6 +85,18 @@ SELECT seat, MAX(json_extract(accounts, '$.owner')) AS owner
 FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'CREATE_SEAT' GROUP BY seat
 ";
 
+/// Each request's prover: the submitter of its successful COMMIT.
+const PROVER_OF: &str = "
+SELECT i.request, MAX(json_extract(i.accounts, '$.submitter')) AS who
+FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'COMMIT' GROUP BY 1
+";
+
+/// Each request's requester, who owns it; a sponsor may pay for its creation (CreateRequest's `payer`).
+const REQUESTER_OF: &str = "
+SELECT i.request, MAX(json_extract(i.accounts, '$.requester')) AS who
+FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'CREATE_REQUEST' GROUP BY 1
+";
+
 const SEATS: &str = "
 SELECT req.seat AS seat, owners.owner AS owner, COUNT(*) AS sealed, SUM(released) AS released
 FROM req LEFT JOIN owners ON owners.seat = req.seat
@@ -133,23 +145,37 @@ GROUP BY role, c.mint ORDER BY 5 DESC
 /// who paid for it: the prover (whoever committed the response), the requester (who owns the request,
 /// whoever paid for its creation), both (a request proved by its own requester), or someone else (anyone may open,
 /// settle or close). Rent a party put down and got back nets out of its SOL change.
+/// Per prover: its requests, those it asked itself, how many the seat released, the prover fee it was
+/// offered (CreateRequest's terms; none for its own requests), and per request what it paid in SOL
+/// (the request's transactions it paid for, failed ones too: fees, and its net change with rent).
+/// The fee is in the program's one mint (DREGG on devnet, which has no price): the two are not
+/// compared here. What it was paid is not shown: a self-proving requester's token account is both
+/// payer and payee, and a pool prover's bond comes back with its fee.
+const PROVERS: &str = "
+WITH parts AS (SELECT DISTINCT i.request, t.id, t.payer, t.fee, t.compute_units, t.payer_delta
+               FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM prover_of)),
+spent AS (SELECT p.request, COUNT(*) AS txs, SUM(p.fee) AS fees, SUM(p.payer_delta) AS net, SUM(p.compute_units) AS cu
+          FROM parts p JOIN prover_of pr USING (request) WHERE p.payer = pr.who GROUP BY 1)
+SELECT pr.who AS prover, COUNT(*) AS requests, SUM(pr.who IS rq.who) AS self, SUM(req.released) AS released,
+       SUM(CASE WHEN pr.who IS NOT rq.who THEN COALESCE(json_extract(req.fields, '$.prover_fee'), 0) ELSE 0 END) AS fee_offered,
+       (SELECT MAX(decimals) FROM token_change c WHERE c.mint = MAX(req.mint)) AS decimals,
+       AVG(s.txs) AS transactions, AVG(s.fees) AS fee_lamports, AVG(s.net) AS net_lamports, AVG(s.cu) AS compute_units
+FROM prover_of pr JOIN req USING (request) LEFT JOIN requester_of rq USING (request) LEFT JOIN spent s USING (request)
+GROUP BY pr.who ORDER BY 2 DESC, 1
+";
+
 const COSTS: &str = "
 -- Failed transactions count (they cost their payer), but only for a request that exists: one that
 -- a successful instruction named.
 WITH parts AS (SELECT DISTINCT i.request, t.id, t.payer, t.fee, t.compute_units, t.payer_delta
                FROM ix i JOIN tx t ON t.id = i.tx WHERE i.request IN (SELECT request FROM req)),
-prover AS (SELECT i.request, MAX(json_extract(i.accounts, '$.submitter')) AS who
-           FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'COMMIT' GROUP BY 1),
--- The requester owns the request; a sponsor may pay for its creation (CreateRequest's `payer`).
-requester AS (SELECT i.request, MAX(json_extract(i.accounts, '$.requester')) AS who
-              FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'CREATE_REQUEST' GROUP BY 1),
 per AS (SELECT p.request,
                CASE WHEN p.payer = pr.who AND p.payer = rq.who THEN 'requester proving itself'
                     WHEN p.payer = pr.who THEN 'prover'
                     WHEN p.payer = rq.who THEN 'requester'
                     ELSE 'someone else' END AS role,
                COUNT(*) AS txs, SUM(p.fee) AS fees, SUM(p.payer_delta) AS net, SUM(p.compute_units) AS cu
-        FROM parts p LEFT JOIN prover pr USING (request) LEFT JOIN requester rq USING (request)
+        FROM parts p LEFT JOIN prover_of pr USING (request) LEFT JOIN requester_of rq USING (request)
         GROUP BY 1, 2)
 SELECT role, COUNT(*) AS requests, AVG(txs) AS transactions, AVG(fees) AS fee_lamports,
        AVG(net) AS net_lamports, AVG(cu) AS compute_units
@@ -203,6 +229,7 @@ fn run() -> Res<()> {
             "owners" => println!("Seats by owner (the key that created them; one operator may hold several): seats, seats that answered a request, released of the settled requests they answered"),
             "seat_days" => println!("Seats by day (last 30 days): released / left silent"),
             "fees" => println!("Fees paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
+            "provers" => println!("Provers (the COMMIT's submitter): requests, asked itself, released, prover fee offered, and per request the SOL it paid"),
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
             _ => println!("Compute units per step"),
         }
@@ -237,6 +264,18 @@ fn run() -> Res<()> {
                     let units = num(&g("amount")) / 10f64.powf(num(&g("decimals")));
                     println!("  {:<17} {units:>14.2}  in {:>3} settlements  (mint {})", text(&g("role")), int(&g("settlements")), text(&g("mint")));
                 }
+                "provers" => println!(
+                    "  {}  {:>3} requests ({} its own), {:>3} released, offered {:.2}, per request {:.1} tx, fees {:.6} SOL, net {:+.6} SOL, {:.0} CU",
+                    text(&g("prover")),
+                    int(&g("requests")),
+                    int(&g("self")),
+                    int(&g("released")),
+                    num(&g("fee_offered")) / 10f64.powf(num(&g("decimals"))),
+                    num(&g("transactions")),
+                    num(&g("fee_lamports")) / 1e9,
+                    num(&g("net_lamports")) / 1e9,
+                    num(&g("compute_units"))
+                ),
                 "costs" => println!(
                     "  {:<25} in {:>3} requests: {:>4.1} transactions, fees {:.6} SOL, net SOL change {:+.6} (rent included), {:>7.0} compute units",
                     text(&g("role")),
@@ -257,10 +296,10 @@ type Rows = Vec<Map<String, Value>>;
 
 /// The summary and every section, each a list of rows.
 fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)>)> {
-    db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}; CREATE TEMP VIEW IF NOT EXISTS owners AS {OWNER_OF}")).map_err(|e| e.to_string())?;
+    db.execute_batch(&format!("CREATE TEMP VIEW IF NOT EXISTS req AS {REQUESTS}; CREATE TEMP VIEW IF NOT EXISTS owners AS {OWNER_OF}; CREATE TEMP VIEW IF NOT EXISTS prover_of AS {PROVER_OF}; CREATE TEMP VIEW IF NOT EXISTS requester_of AS {REQUESTER_OF}")).map_err(|e| e.to_string())?;
     let summary = rows(db, SUMMARY)?.into_iter().next().unwrap_or_default();
     let mut sections = Vec::new();
-    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("owners", OWNERS), ("seat_days", SEAT_DAYS), ("fees", FEES), ("costs", COSTS), ("steps", STEPS)] {
+    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("owners", OWNERS), ("seat_days", SEAT_DAYS), ("fees", FEES), ("provers", PROVERS), ("costs", COSTS), ("steps", STEPS)] {
         sections.push((name, rows(db, sql)?));
     }
     Ok((summary, sections))
@@ -441,6 +480,48 @@ mod tests {
         assert_eq!(row("op"), Some((json!(2), json!(1), json!(2), json!(1))));
         assert_eq!(row("solo"), Some((json!(1), json!(1), json!(1), json!(1))));
         assert_eq!(row("evil"), None);
+    }
+
+    /// Per prover (the COMMIT's submitter): its requests, the ones it asked itself, how many the seat
+    /// released, the prover fee it was offered (not for its own requests), and what it paid in SOL.
+    #[test]
+    fn provers_count_their_requests_and_what_they_paid() {
+        let mut db = db::open(":memory:").unwrap();
+        let mut n = 0u32;
+        let mut step = |db: &mut Connection, ok: bool, payer: &str, name: &str, acc: &[(&str, &str)], fields: Option<Value>| {
+            n += 1;
+            let sig = format!("p{n}");
+            let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -7000 };
+            let ix = Ix { name: name.into(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields };
+            let tokens = [TokenChange { account: "tok".into(), mint: MINT.into(), decimals: 6, delta: 1 }];
+            add_tx(db, &t, &[ix], if name == "SETTLE" { &tokens } else { &[] }, &[]).unwrap();
+        };
+        let terms = |fee: u64| Some(json!({ "url": "https://example.org/", "prover_fee": fee, "seat_fee": 0 }));
+        // pv proves A and B for rq, offered 2 and 3; it also sends a failed SEAL for A.
+        // rq2 asks C and proves it itself: offered 9, to itself.
+        for (r, asker, fee) in [("A", "rq", 2), ("B", "rq", 3), ("C", "rq2", 9)] {
+            step(&mut db, true, asker, "CREATE_REQUEST", &[("requester", asker), ("request", r), ("seat", "S"), ("mint", MINT)], terms(fee));
+        }
+        for (r, who) in [("A", "pv"), ("B", "pv"), ("C", "rq2")] {
+            step(&mut db, true, who, "COMMIT", &[("submitter", who), ("request", r), ("seat", "S")], None);
+            step(&mut db, true, who, "SEAL", &[("submitter", who), ("request", r)], None);
+        }
+        step(&mut db, false, "pv", "SEAL", &[("submitter", "pv"), ("request", "A")], None);
+        step(&mut db, true, "x", "RELEASE", &[("request", "A"), ("seat", "S")], None);
+        step(&mut db, true, "x", "RELEASE", &[("request", "C"), ("seat", "S")], None);
+        // A settlement moves the mint's tokens: where its decimals come from.
+        step(&mut db, true, "x", "SETTLE", &[("request", "C"), ("seat", "S")], None);
+
+        let (_, s) = compute(&db).unwrap();
+        let provers = section(&s, "provers");
+        assert_eq!(provers.len(), 2);
+        let pv = provers.iter().find(|r| r["prover"] == json!("pv")).unwrap();
+        assert_eq!((&pv["requests"], &pv["self"], &pv["released"], &pv["fee_offered"]), (&json!(2), &json!(0), &json!(1), &json!(5)));
+        assert_eq!((&pv["decimals"], &pv["transactions"], &pv["fee_lamports"], &pv["net_lamports"]), (&json!(6), &json!(2.5), &json!(12_500.0), &json!(-17_500.0)));
+        let own = provers.iter().find(|r| r["prover"] == json!("rq2")).unwrap();
+        assert_eq!((&own["requests"], &own["self"], &own["released"], &own["fee_offered"]), (&json!(1), &json!(1), &json!(1), &json!(0)));
+        // rq2 paid for its CreateRequest too: the request's transactions it paid for, as its prover.
+        assert_eq!(own["transactions"], json!(3.0));
     }
 
     /// A token account that fills two roles in one settlement cannot be split, and is left out.

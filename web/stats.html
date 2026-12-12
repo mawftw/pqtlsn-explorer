@@ -104,6 +104,21 @@
         </table>
       </div>
 
+      <h2>Provers</h2>
+      <p class="note">
+        Each prover (the key that submitted a request's <code>COMMIT</code>): its requests, how many it asked
+        itself, how many the seat released, the prover fee it was offered (for others' requests only, in the
+        program's mint, a devnet test token with no price), and per request what it paid in SOL. What it was paid
+        is not shown: a requester proving itself pays itself, and a pool prover's bond comes back with its fee.
+        Upstream's <code>BUILDING.md</code> lists "aggregation over several provers" as missing.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Prover</th><th class="num">Requests</th><th class="num">Its own</th><th class="num">Released</th><th class="num">Fee offered</th><th class="num">Tx per request</th><th class="num">Fees (SOL)</th><th class="num">Net SOL</th><th class="num">Compute units</th></tr></thead>
+          <tbody id="provers"></tbody>
+        </table>
+      </div>
+
       <h2>Compute units per step</h2>
       <p class="note">
         Average compute units of each instruction, over the successful transactions that hold it alone: a
