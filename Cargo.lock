@@ -418,7 +418,15 @@ dependencies = [
 [[package]]
 name = "pqtlsn-sol-wire"
 version = "0.1.0"
-source = "git+https://github.com/emberian/pqtlsn?rev=91522650c594aa58c2f7d885721fc8b1475c3492#91522650c594aa58c2f7d885721fc8b1475c3492"
+source = "git+https://github.com/emberian/pqtlsn?rev=9846e742dd219dd902ee76d812bc5bca91e5eb03#9846e742dd219dd902ee76d812bc5bca91e5eb03"
+dependencies = [
+ "pqtlsn-wire",
+]
+
+[[package]]
+name = "pqtlsn-wire"
+version = "0.1.0"
+source = "git+https://github.com/emberian/pqtlsn?rev=9846e742dd219dd902ee76d812bc5bca91e5eb03#9846e742dd219dd902ee76d812bc5bca91e5eb03"
 
 [[package]]
 name = "proc-macro2"

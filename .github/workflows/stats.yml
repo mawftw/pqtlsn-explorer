@@ -22,8 +22,8 @@ concurrency:
 
 env:
   # The devnet program id changes whenever upstream redeploys: read the current one from upstream's
-  # sol/DEVNET.md.
-  PROGRAM: 6XuB9BsdVnwpGC8d8RdfE9yJ5n3ersiJExCHZDhQd55u
+  # sol/DEVNET.md. A closed deployment's page and index stay frozen under web/public/archive/.
+  PROGRAM: GV2fcXGfYYjG7nfPVyQz5EHHRdMXstRqwWJTjTEkZjA3
   RPC: https://api.devnet.solana.com
   SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
 

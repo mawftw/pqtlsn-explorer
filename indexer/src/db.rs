@@ -126,8 +126,8 @@ pub struct Ix {
     pub tag: u8,
     /// Role (from the wire crate's account list) to address.
     pub accounts: serde_json::Map<String, serde_json::Value>,
-    /// The data's fields, for an instruction the wire crate decodes; `{}` for a CreateRequest of a
-    /// retired tag, which it does not.
+    /// The data's fields, for an instruction the wire crate decodes; `{}` for a CreateRequest it
+    /// cannot parse.
     pub fields: Option<serde_json::Value>,
 }
 

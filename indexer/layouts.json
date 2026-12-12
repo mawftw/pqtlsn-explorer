@@ -1,5 +1,5 @@
 {
- "rev": "91522650c594aa58c2f7d885721fc8b1475c3492",
+ "rev": "9846e742dd219dd902ee76d812bc5bca91e5eb03",
  "tags": {
   "CREATE_SEAT": 31,
   "ROTATE_SEAT_ROOT": 32,
@@ -14,9 +14,7 @@
   "SETTLE": 12,
   "CLOSE_REQUEST": 13,
   "EXPIRE_SEAT": 34,
-  "CLOSE_SEAT": 35,
-  "POST_FACT": 28,
-  "FACT_RELEASE": 36
+  "CLOSE_SEAT": 35
  },
  "accounts": {
   "CREATE_SEAT": [
@@ -105,31 +103,7 @@
   "CLOSE_SEAT": [
    "owner s w",
    "seat w"
-  ],
-  "POST_FACT": [
-   "submitter s",
-   "request w"
-  ],
-  "FACT_RELEASE": [
-   "payer s",
-   "request w",
-   "seat w"
   ]
  },
- "create_request_retired": [
-  {
-   "tag": 42,
-   "without": [
-    "check"
-   ]
-  },
-  {
-   "tag": 30,
-   "without": [
-    "prover_pay",
-    "check"
-   ]
-  }
- ],
  "silent_event": "pqtlsn/silent"
 }

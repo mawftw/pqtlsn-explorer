@@ -206,7 +206,7 @@ function render() {
       cell(tr, "—");
       continue;
     }
-    cell(tr, d.retired ? "retired layout" : "active", d.retired ? "muted" : "");
+    cell(tr, "active");
     cell(tr, String(d.epoch), "mono");
     cell(tr, String(d.expiry), "mono muted");
   }

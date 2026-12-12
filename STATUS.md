@@ -149,6 +149,20 @@ _Last updated: 2026-12-10_
 - **Elsewhere.** Only `dregg-winter-workshop` (panzk sem_vm, dsig-binfield) and `dsig-v2` moved; nothing
   else on Solana.
 
+## Followed the redeploy, 2026-12-12
+
+- The old deployment (`6XuB9…`) is frozen under `web/public/archive/6XuB9…/`: its index read to the
+  program's last transaction (747, the close at 16:51 UTC), its `stats.json`, and the page as it was built,
+  with a note saying it is an archive. The stats page links it from its footer.
+- Pinned upstream `9846e74`, the deployed build. The wire crate moved to `sol/wire` and reads only the
+  current layouts, so the decoder lost its retired request and seat layouts, the retired CreateRequest
+  tags, and the fact steps (`POST_FACT`, `FACT_RELEASE`); `scripts/gen-layouts.sh` runs in upstream's
+  `sol` workspace.
+- The ledger test fixtures are now five transactions of the new program (settle, settle with a silent
+  seat, create, the deploy that only mentions the program, a failed one). 12 tests pass.
+- The workflow reads `GV2fcX…`. A first local backfill of it: 158 transactions, 29 requests (28 released,
+  1 seat silent), 13 seats.
+
 ## Checkpoint 2026-12-12, 01:00 UTC
 
 - **The hourly schedule still never fired**, nine hours after the new expression: every run is still a
@@ -161,7 +175,8 @@ _Last updated: 2026-12-10_
   programs of `210d2ed`, `13b23d5` and `31013b6` are byte for byte `9846e74`'s; only the consumer was
   upgraded in place (18:33 UTC).
 - **So our page now shows a closed deployment.** Its numbers are still right for that deployment, and our
-  `index.db` is now the only kept record of it (its request accounts are gone).
+  `index.db` is now the only kept record of it (87 of its 92 requests were closed and are gone; the 82
+  accounts left can no longer change).
 - **Pin.** Bump the wire crate to `9846e74`, the deployed build, not `main`: e704d04 ("attribution", after the
   deploy) changes `sol/wire` account and instruction layouts again, not deployed.
 - **Upstream since a77ef76** (19 commits, to c8da7fb): the redeploy; audit fixes on the notary and sol sides;
@@ -172,9 +187,7 @@ _Last updated: 2026-12-10_
 
 ## Next
 
-0. **Follow the redeploy first:** pin `9846e74`, regenerate `layouts.json`, point `PROGRAM` at `GV2fcX…`,
-   build a fresh index, keep the old deployment's `index.db` and `stats.json` as a frozen archive, then
-   disable and re-enable the workflow and check that a scheduled run lands.
+0. Check that a scheduled run of the workflow lands (re-enabled 2026-12-12 with the redeploy work).
 1. Next, from upstream's aims (CLAUDE.md, "What upstream is for"):
    - **Operators.** Group seats by their owner: on devnet 37 seats have 27 owners, one owner runs 5.
      Upstream's trust model says combining seats helps only across different operators, and its docs
@@ -226,10 +239,9 @@ issue or PR upstream unless the maintainer says so.
 Where upstream is ahead, we follow rather than wait: it opens released responses from the ledger and
 checks them (`docs/EXPLORER.md`, "What it checks"), and it has a contradictions page. We do not rebuild those.
 
-Upstream moved on since our pin (9152265): devnet is the build of `c93de48`, upgraded in place at the same
-program id (our CI check still passes); `main` has since dropped facts and retired layouts and names a new
-request magic (`PQSLREQD`). Bump the pin and `layouts.json` when devnet is redeployed from it; the
-workflow stops on its own if the program id changes.
+Our pin is `9846e74`, the build devnet runs since its redeploy of 2026-12-11. Upstream `main` has moved on
+again (e704d04 "attribution" changes account and instruction layouts); bump the pin when devnet is
+redeployed or upgraded from it. The workflow stops on its own if the program id changes.
 
 ## Open questions
 

@@ -13,7 +13,8 @@ fi
 # crate, not the wire crate, so read from its source at the same commit.
 SILENT=$(grep -o 'pub const SILENT_EVENT: &\[u8\] = b"[^"]*"' reference/pqtlsn/sol/program/src/process.rs | grep -o 'b"[^"]*"' | tr -d 'b"')
 if [ -z "$SILENT" ]; then echo "SILENT_EVENT not found in sol/program/src/process.rs" >&2; exit 1; fi
-(cd reference/pqtlsn && cargo run -q -p pqtlsn-sol-wire --example layouts -- --json) \
-  | python3 -I -c 'import json,sys; d=json.load(sys.stdin); json.dump({"rev": sys.argv[1], "tags": d["tags"], "accounts": d["accounts"], "create_request_retired": d["create_request_retired"], "silent_event": sys.argv[2]}, sys.stdout, indent=1); print()' "$REV" "$SILENT" \
+# The wire crate lives in upstream's `sol` workspace (sol/wire) since be439d1.
+(cd reference/pqtlsn/sol && cargo run -q -p pqtlsn-sol-wire --example layouts -- --json) \
+  | python3 -I -c 'import json,sys; d=json.load(sys.stdin); json.dump({"rev": sys.argv[1], "tags": d["tags"], "accounts": d["accounts"], "silent_event": sys.argv[2]}, sys.stdout, indent=1); print()' "$REV" "$SILENT" \
   > indexer/layouts.json
 echo "indexer/layouts.json from $REV"

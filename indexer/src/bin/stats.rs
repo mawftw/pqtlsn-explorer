@@ -28,16 +28,17 @@ r AS (
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN fields END) AS fields,
            MAX(CASE WHEN name = 'CREATE_REQUEST' THEN json_extract(accounts, '$.mint') END) AS mint,
            MAX(seat) AS seat,
-           MAX(name IN ('SEAL', 'POST_FACT')) AS sealed,
-           MAX(name IN ('RELEASE', 'FACT_RELEASE')) AS released,
+           MAX(name = 'SEAL') AS sealed,
+           MAX(name = 'RELEASE') AS released,
            MAX(name = 'SETTLE') AS settled
     FROM steps GROUP BY request
 ),
 -- Outcomes in upstream's words (its explorer's `stateWords`). A released request is opened later to
 -- its conclusion (fulfilled, unanswered, no answer, faulted), which only the request account holds:
 -- the ledger does not log it, so it is not told apart here.
--- A seat is silent only where the program says so (its `pqtlsn/silent` event): a sealed request can
--- also end unreleased with no fault of the seat's (a fact never posted, a retired layout).
+-- A seat is silent only where the program says so: its `pqtlsn/silent` event, logged at settlement
+-- for a committed request the seat never released. A request settled before any commit expired
+-- without a release, and is not the seat's fault.
 quiet AS (SELECT DISTINCT s.request FROM silent s JOIN tx t ON t.id = s.tx WHERE t.ok)
 SELECT r.*, r.request IN (SELECT request FROM quiet) AS silent,
        CASE WHEN NOT settled THEN 'not settled yet'
@@ -319,8 +320,8 @@ mod tests {
         let silent_b: Vec<_> = settle("B").into_iter().chain([("silent", "S")]).collect();
         step(&mut db, true, "x", "SETTLE", &silent_b, &[("E", -1_000_000), ("RT", 1_000_000)]);
         step(&mut db, true, "x", "SETTLE", &settle("C"), &[]);
-        // E was sealed and never released, but the program did not blame the seat (as for a fact
-        // never posted, or a retired layout): no proof, and not counted against the seat.
+        // E was sealed and never released, but the program did not log the seat as silent: no
+        // proof, and not counted against the seat.
         step(&mut db, true, "x", "SETTLE", &settle("E"), &[]);
 
         // One transaction holding two steps (as RELEASE + OPEN often do): its compute units are the

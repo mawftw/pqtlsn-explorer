@@ -120,13 +120,7 @@ fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Valu
             let data = bs58::decode(ix["data"].as_str()?).into_vec().ok()?;
             let tag = *data.first()?;
             let is_tag = |v: &Value| v.as_u64() == Some(u64::from(tag));
-            // A retired CreateRequest tag (an older build's, without some fields) takes the same accounts.
-            let retired_create = layouts["create_request_retired"].as_array().into_iter().flatten().any(|r| is_tag(&r["tag"]));
-            let name = if retired_create {
-                Some("CREATE_REQUEST".to_string())
-            } else {
-                layouts["tags"].as_object()?.iter().find(|(_, v)| is_tag(v)).map(|(k, _)| k.clone())
-            };
+            let name = layouts["tags"].as_object()?.iter().find(|(_, v)| is_tag(v)).map(|(k, _)| k.clone());
             let names: Vec<&str> = name
                 .as_ref()
                 .and_then(|n| layouts["accounts"][n].as_array())
@@ -138,18 +132,14 @@ fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Valu
                 let label = names.get(i).map_or_else(|| format!("account_{i}"), |n| n.to_string());
                 accounts.insert(label, json!(key));
             }
-            let fields = (name.as_deref() == Some("CREATE_REQUEST")).then(|| create_request_fields(tag, &data[1..]));
+            let fields = (name.as_deref() == Some("CREATE_REQUEST")).then(|| create_request_fields(&data[1..]));
             Some(Ix { name: name.unwrap_or_else(|| format!("tag {tag}")), tag, accounts, fields })
         })
         .collect()
 }
 
-/// A CreateRequest's terms, decoded by the wire crate; `{}` for a retired tag, which it does not
-/// decode (and whose layout is not copied here by hand).
-fn create_request_fields(tag: u8, data: &[u8]) -> Value {
-    if tag != wire::CREATE_REQUEST {
-        return json!({});
-    }
+/// A CreateRequest's terms, decoded by the wire crate; `{}` when it does not parse.
+fn create_request_fields(data: &[u8]) -> Value {
     match wire::CreateRequest::parse(data) {
         Some(c) => json!({
             "url": String::from_utf8_lossy(c.url),
@@ -169,7 +159,7 @@ mod tests {
     //! `getTransaction` at `finalized`.
     use super::*;
 
-    const PROGRAM: &str = "6XuB9BsdVnwpGC8d8RdfE9yJ5n3ersiJExCHZDhQd55u";
+    const PROGRAM: &str = "GV2fcXGfYYjG7nfPVyQz5EHHRdMXstRqwWJTjTEkZjA3";
 
     fn fixture(name: &str) -> Read {
         let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
@@ -219,17 +209,6 @@ mod tests {
         assert!(f["deadline_slot"].as_u64().unwrap() > r.slot);
         // Other instructions carry no fields.
         assert!(r.ixs.iter().filter(|i| i.name != "CREATE_REQUEST").all(|i| i.fields.is_none()));
-    }
-
-    #[test]
-    fn a_retired_create_request_tag_reads_as_create_request() {
-        let r = fixture("create_retired");
-        let ix = r.ixs.iter().find(|i| i.tag == 42).expect("a tag 42 instruction");
-        assert_eq!(ix.name, "CREATE_REQUEST");
-        assert_eq!(ix.fields, Some(json!({})));
-        assert!(ix.accounts.contains_key("request") && ix.accounts.contains_key("seat"));
-        // The payer put down the request account's rent: its SOL change is more than the fee.
-        assert!(r.payer_delta < -(r.fee as i64));
     }
 
     #[test]

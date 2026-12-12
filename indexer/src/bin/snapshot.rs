@@ -42,9 +42,8 @@ fn run() -> Res<()> {
     println!("seats: {}", seats.len());
     for (a, s) in &seats {
         match s {
-            Seat::Open { owner, epoch, expiry, retired } => {
-                let tag = if *retired { "  (retired layout)" } else { "" };
-                println!("  {}  owner {}  epoch {epoch}  expiry slot {expiry}{tag}", a.address, b58(owner))
+            Seat::Open { owner, epoch, expiry } => {
+                println!("  {}  owner {}  epoch {epoch}  expiry slot {expiry}", a.address, b58(owner))
             }
             Seat::Closed { owner } => println!("  {}  closed, owner {}", a.address, b58(owner)),
         }
