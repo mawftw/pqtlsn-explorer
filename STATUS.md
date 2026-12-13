@@ -50,17 +50,17 @@ The current state, what is next, and what is open. What was done before is in gi
   (`scripts/gen-lockfile-layouts.py`, tested on broken copies by `scripts/test-gen-layouts.py`), checked against the
   program's dispatch; a Create's terms are read by `pqtlsn-lockfile-attestation`'s `Terms::parse`, a reading's position by
   the sentry crate's `at_of`. Deploy slot 532481451 and SHA-256 `58ccd857…` measured on the chain, as `sol/DEVNET.md` gives
-  them. Not yet run on GitHub: the first published run shows the section, and `security-check.py` fails on `lockfile.db`
-  until then.
+  them. Published by run 49080956739; `security-check.py` finds the published `lockfile.db` whole.
 - Known limits of both indexes (from Codex's review, 2026-12-13, left as they are): a failed instruction with no data at
   all is not listed (its transaction is counted); and if one transaction reads a request, closes it and creates one at
   the same address again, the reading links the new one. Neither has happened on devnet.
 - Phase 5, step 1 is done (2026-12-13): one seat of ours on a local validator, measured alone: `docs/SEAT-REHEARSAL.md`.
-  Step 2 (devnet) waits for a server: it is not run from a machine of ours.
+  Step 2 (devnet) runs on a rented server, never on a machine at home: the server was rented on 2026-12-13 and is being
+  set up; nothing serves from it yet.
 
 ## How it stays current
 
-GitHub's own hourly schedule has fired once so far (2026-12-12 16:04 UTC). A job on the maintainer's laptop starts the workflow at
+GitHub's own hourly schedule has fired three times so far (2026-12-12 16:04, 2026-12-13 06:37 and 22:15 UTC). A job on the maintainer's laptop starts the workflow at
 login and every six hours while it is on; by hand it is `gh workflow run stats`. `scripts/security-check.py` runs on
 Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 
@@ -107,5 +107,6 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 
 ## Open questions
 
-- A host that stays up, for the watcher and later a seat: not chosen (plan 5, decision D2).
+- A host that stays up, for the watcher and later a seat: a server was rented for the seat on 2026-12-13 (plan 5,
+  decision D2); whether the watcher moves there too is open.
 - If the index grows large, store each address once and point at it: the `ix.accounts` JSON is most of the file.

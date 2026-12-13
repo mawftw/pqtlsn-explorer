@@ -85,7 +85,7 @@ The largest contribution here, and the only one with a duty attached: people may
 
 1. **Rehearse locally.** Local validator, our seat, our own requests. Measure one session's memory, traffic and
    time for the seat alone.
-2. **Rehearse on devnet, from the laptop**, for an hour, answering only our own requests, with
+2. **Rehearse on devnet, on a rented server (never a machine at home)**, for an hour, answering only our own requests, with
    binaries built from the commit devnet documents, not `main`. Then close the seat.
 3. **Host it** (decision D2), sized from step 1: a service under its own user, keys readable by that user only,
    one open port, and an alert when it stops. Read upstream's "Backups, and what must never be restored" first:
