@@ -41,8 +41,20 @@ The current state, what is next, and what is open. What was done before is in gi
   (Record 20, Track 13, Init 2, SetTerms 2), counted again from the ledger with a script apart from our code; all 20
   Records read a fulfilled request. Decoded through upstream's `pqtlsn-registry-sentry` at `4b7a520`; the names of its
   instructions come from upstream's own doc lines, checked against the program's dispatch by `scripts/gen-layouts.sh`.
-  Escrow and feeds are pinned too (slot and SHA-256 on the chain) and listed as not called since deployment. The lockfile
-  is next. Published by run 49078394410, and `security-check.py` finds the published index whole and the page's.
+  Escrow and feeds are pinned too (slot and SHA-256 on the chain) and listed as not called since deployment. Published by
+  run 49078394410, and `security-check.py` finds the published index whole and the page's.
+- Plan 4.2, the lockfile attestation `3APsKsVf…` (2026-12-13): its own index (`lockfile.db`), every instruction with the
+  request it read and how that ended. On devnet so far 18 instructions in 14 transactions, the deployment included (Fill 12,
+  Flag 2, Create, Post, Seal and Sweep 1 each), counted again from the ledger with a script apart from our code; every Fill,
+  Flag and Sweep read a fulfilled request. Names, accounts and data fields come from upstream's own doc lines at `4b7a520`
+  (`scripts/gen-lockfile-layouts.py`, tested on broken copies by `scripts/test-gen-layouts.py`), checked against the
+  program's dispatch; a Create's terms are read by `pqtlsn-lockfile-attestation`'s `Terms::parse`, a reading's position by
+  the sentry crate's `at_of`. Deploy slot 532481451 and SHA-256 `58ccd857…` measured on the chain, as `sol/DEVNET.md` gives
+  them. Not yet run on GitHub: the first published run shows the section, and `security-check.py` fails on `lockfile.db`
+  until then.
+- Known limits of both indexes (from Codex's review, 2026-12-13, left as they are): a failed instruction with no data at
+  all is not listed (its transaction is counted); and if one transaction reads a request, closes it and creates one at
+  the same address again, the reading links the new one. Neither has happened on devnet.
 - Phase 5, step 1 is done (2026-12-13): one seat of ours on a local validator, measured alone: `docs/SEAT-REHEARSAL.md`.
   Step 2 (devnet) waits for a server: it is not run from a machine of ours.
 

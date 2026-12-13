@@ -1,15 +1,16 @@
 //! What the index says about the program: request volume, how requests ended, how reliable each
 //! seat is, the fees settlements paid, and what a request cost each party.
 //!
-//!   stats [--db FILE] [--archive FILE] [--sentry FILE] [--json]
+//!   stats [--db FILE] [--archive FILE] [--sentry FILE] [--lockfile FILE] [--json]
 //!
 //! Reads only the index (`backfill` and `watch` fill it); asks no RPC node. With `--json`, prints
 //! the same numbers as one JSON object (what the stats page reads) instead of text. With `--archive`, the
 //! index of an earlier deployment, it also lists the seat owners and requesters seen in both. With `--sentry`, the registry
 //! sentry's own index, it lists each of the sentry's instructions, with the sol-pqtlsn request it read, and the deployments
-//! of `indexer/deployment.json` that have no index.
+//! of `indexer/deployment.json` that have no index. With `--lockfile`, the lockfile attestation's own index, it lists each of
+//! its instructions the same way.
 
-use pqtlsn_explorer_indexer::{db, deploy, ledger::{LAYOUTS, SENTRY_LAYOUTS}, prover_pay, rpc::Res};
+use pqtlsn_explorer_indexer::{db, deploy, ledger::{LAYOUTS, LOCKFILE_LAYOUTS, SENTRY_LAYOUTS}, prover_pay, rpc::Res};
 use pqtlsn_sol_wire::account::request as rq;
 use rusqlite::{params, types::ValueRef, Connection, OpenFlags};
 use serde_json::{json, Map, Value};
@@ -451,6 +452,14 @@ fn run() -> Res<()> {
         });
         sections.push(("unindexed", unindexed.collect()));
     }
+    if let Some(i) = args.iter().position(|a| a == "--lockfile") {
+        let path = args.get(i + 1).ok_or("--lockfile needs the lockfile attestation's index")?;
+        let all: Map<String, Value> = serde_json::from_str(deploy::DEPLOYMENT).map_err(|e| e.to_string())?;
+        let program = all["lockfile attestation"]["program"].as_str().ok_or("indexer/deployment.json: no lockfile attestation")?;
+        let (about, rows) = lockfile(&db, path, program)?;
+        summary.insert("lockfile".into(), Value::Object(about));
+        sections.push(("lockfile", rows));
+    }
 
     if args.iter().any(|a| a == "--json") {
         let mut out = Map::new();
@@ -482,6 +491,7 @@ fn run() -> Res<()> {
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
             "across" => println!("Seen in the archived deployment {} too: role, created there (first transaction), created here (first transaction)", text(&s("archive"))),
             "sentry" => println!("Registry sentry {}: each instruction, the request it read (how it ended in this index)", text(&s("sentry")["program"])),
+            "lockfile" => println!("Lockfile attestation {}: each instruction, the request it read (how it ended in this index)", text(&s("lockfile")["program"])),
             "unindexed" => println!("Deployed, no transaction but the deployment (checked on the chain by the workflow, not here)"),
             _ => println!("Compute units per step"),
         }
@@ -558,6 +568,13 @@ fn run() -> Res<()> {
                     let request = g("request").as_str().map_or_else(String::new, |r| format!("  request {r} ({})", g("outcome").as_str().unwrap_or("not in this index")));
                     let failed = if int(&g("ok")) == 1 { "" } else { "  (failed)" };
                     println!("  {}  {:<10} by {}  {}{at}{request}{failed}", text(&g("time")), text(&g("action")), text(&g("signer")), text(&g("subject")));
+                }
+                "lockfile" => {
+                    let at = g("at_n").as_i64().map_or_else(String::new, |n| format!(" response {} of {n}", int(&g("at_index")) + 1));
+                    let entry = g("entry").as_i64().map_or_else(String::new, |e| format!(" entry {e}"));
+                    let request = g("request").as_str().map_or_else(String::new, |r| format!("  request {r} ({})", g("outcome").as_str().unwrap_or("not in this index")));
+                    let failed = if int(&g("ok")) == 1 { "" } else { "  (failed)" };
+                    println!("  {}  {:<8} by {}  {}{entry}{at}{request}{failed}", text(&g("time")), text(&g("action")), text(&g("signer")), text(&g("attestation")));
                 }
                 "unindexed" => println!("  {:<30} {}  deployed in {}", text(&g("name")), text(&g("program")), text(&g("deploy_tx"))),
                 "across" => println!(
@@ -640,27 +657,62 @@ fn across(db: &Connection, path: &str) -> Res<(String, Rows)> {
     Ok((program, rows))
 }
 
-/// One row per instruction of the registry sentry, oldest first, from its own index (`path`, opened read-only), which must
-/// hold the transactions of `program` and nothing else; and what that index is (its program, transactions, instructions, when
-/// it was last read, what is still to read, and the commit it was decoded with). Only what each transaction shows: who signed,
-/// the artifact (or the sentry, for its own terms), which response of a request's list a Record or Contradict read, and the
-/// request, from its own account list. That request is joined with this index's request of that address alive then, for
-/// how it ended. Anything in the file that is not a key, a signature or an instruction the generated list names, or its tag,
-/// refuses the file whole.
-fn sentry(db: &Connection, path: &str, program: &str) -> Res<(Map<String, Value>, Rows)> {
+/// The index of one program built on sol-pqtlsn (`path`, opened read-only), which must hold the transactions of `program`
+/// and nothing else, kept by this version of the index; `what` names the program in a refusal.
+fn own_index(path: &str, program: &str, what: &str) -> Res<Connection> {
     let s = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("{path}: {e}"))?;
     let e = |e: rusqlite::Error| format!("{path}: {e}");
     let programs: Vec<String> = s.prepare("SELECT DISTINCT program FROM tx").map_err(e)?.query_map([], |r| r.get(0)).map_err(e)?.collect::<Result<_, _>>().map_err(e)?;
     if programs.iter().any(|p| p != program) {
-        return Err(format!("{path}: not the index of the registry sentry {program} alone"));
+        return Err(format!("{path}: not the index of the {what} {program} alone"));
     }
     if !db::to_reread(&s)?.is_empty() {
         return Err(format!("{path}: kept by an older version of this index: run `backfill` on it first"));
     }
+    Ok(s)
+}
+
+/// What such an index is: its program, transactions, instructions, when it was last read, what is still to read, and the
+/// commit it was decoded with.
+fn about_index(s: &Connection, path: &str) -> Res<Map<String, Value>> {
+    let about = rows(s, "
+        SELECT (SELECT program FROM tx LIMIT 1) AS program, (SELECT COUNT(*) FROM tx) AS transactions, (SELECT COUNT(*) FROM ix) AS instructions,
+               (SELECT time FROM last_read) AS last_read, (SELECT COUNT(*) FROM pending) AS pending, (SELECT rev FROM build ORDER BY from_slot DESC LIMIT 1) AS upstream")
+        .map_err(|e| format!("{path}: {e}"))?;
+    Ok(about.into_iter().next().unwrap_or_default())
+}
+
+/// Who signed an instruction `name` of these generated layouts: the first account its list marks as a signer.
+fn signer_role<'a>(layouts: &'a Value, name: &str) -> Option<&'a str> {
+    layouts["accounts"][name].as_array()?.iter().filter_map(Value::as_str).find(|a| a.split(' ').skip(1).any(|f| f == "s")).and_then(|a| a.split(' ').next())
+}
+
+/// Whether `name` is an instruction these generated layouts name, or a tag they do not.
+fn named(layouts: &Value, name: &str) -> bool {
+    layouts["tags"].get(name).is_some() || name.strip_prefix("tag ").is_some_and(|t| t.parse::<u8>().is_ok())
+}
+
+/// The request of the address in column `column` of the temporary row `s` (with its `slot` and `position`): the one created
+/// last before the instruction (an instruction never reads one created after it), unless it was closed before the
+/// instruction too: then none was alive. A close in the instruction's own transaction comes after it.
+fn alive(column: &str) -> String {
+    format!("(SELECT r.request FROM req r JOIN tx c ON c.id = r.create_tx WHERE r.address = s.{column}
+        AND (c.slot < s.slot OR (c.slot = s.slot AND COALESCE(c.position, 0) <= COALESCE(s.position, 0)))
+        AND NOT EXISTS (SELECT 1 FROM ix x JOIN tx k ON k.id = x.tx WHERE k.ok AND x.name = 'CLOSE_REQUEST' AND x.request = r.address
+            AND (k.slot > c.slot OR (k.slot = c.slot AND COALESCE(k.position, 0) > COALESCE(c.position, 0)))
+            AND (k.slot < s.slot OR (k.slot = s.slot AND COALESCE(k.position, 0) < COALESCE(s.position, 0))))
+        ORDER BY c.slot DESC, c.position DESC LIMIT 1)")
+}
+
+/// One row per instruction of the registry sentry, oldest first, from its own index (`own_index`), and what that index is
+/// (`about_index`). Only what each transaction shows: who signed, the artifact (or the sentry, for its own terms), which
+/// response of a request's list a Record or Contradict read, and the request, from its own account list. That request is
+/// joined with this index's request of that address alive then (`alive`), for how it ended. Anything in the file that is not
+/// a key, a signature or an instruction the generated list names, or its tag, refuses the file whole.
+fn sentry(db: &Connection, path: &str, program: &str) -> Res<(Map<String, Value>, Rows)> {
+    let s = own_index(path, program, "registry sentry")?;
+    let e = |e: rusqlite::Error| format!("{path}: {e}");
     let layouts: Value = serde_json::from_str(SENTRY_LAYOUTS).map_err(|e| e.to_string())?;
-    // Who signed: the first account its generated list marks as a signer.
-    let signer = |name: &str| layouts["accounts"][name].as_array()?.iter().filter_map(Value::as_str).find(|a| a.split(' ').skip(1).any(|f| f == "s")).and_then(|a| a.split(' ').next());
-    let named = |name: &str| layouts["tags"].get(name).is_some() || name.strip_prefix("tag ").is_some_and(|t| t.parse::<u8>().is_ok());
     db.execute_batch("DROP TABLE IF EXISTS temp.sentry_ix; CREATE TEMP TABLE sentry_ix (n, signature, slot, position, time, ok, action, signer, subject, request, at_index, at_n, request_b, at_b_index, at_b_n)").map_err(|e| e.to_string())?;
     let mut q = s.prepare("SELECT t.signature, t.slot, t.position, t.block_time, t.ok, i.name, i.accounts, i.fields FROM ix i JOIN tx t ON t.id = i.tx ORDER BY t.slot, t.position, i.tx, i.pos").map_err(e)?;
     let mut r = q.query([]).map_err(e)?;
@@ -668,7 +720,7 @@ fn sentry(db: &Connection, path: &str, program: &str) -> Res<(Map<String, Value>
     while let Some(row) = r.next().map_err(e)? {
         let (signature, name, accounts, fields): (String, String, String, Option<String>) = (row.get(0).map_err(e)?, row.get(5).map_err(e)?, row.get(6).map_err(e)?, row.get(7).map_err(e)?);
         let accounts: Map<String, Value> = serde_json::from_str(&accounts).map_err(|_| format!("{path}: accounts that are not a list of names"))?;
-        if !is_key(&signature, 64) || !named(&name) || !accounts.values().all(|a| a.as_str().is_some_and(|a| is_key(a, 32))) {
+        if !is_key(&signature, 64) || !named(&layouts, &name) || !accounts.values().all(|a| a.as_str().is_some_and(|a| is_key(a, 32))) {
             return Err(format!("{path}: a row that is not a signature, an instruction of the sentry and its keys"));
         }
         let fields: Value = fields.as_deref().map(serde_json::from_str).transpose().map_err(|_| format!("{path}: fields that are not JSON"))?.unwrap_or(Value::Null);
@@ -681,32 +733,84 @@ fn sentry(db: &Connection, path: &str, program: &str) -> Res<(Map<String, Value>
             params![
                 n, signature, row.get::<_, i64>(1).map_err(e)?, row.get::<_, Option<i64>>(2).map_err(e)?, row.get::<_, Option<i64>>(3).map_err(e)?, row.get::<_, bool>(4).map_err(e)?, name,
                 // The program checks that account signed; a failed transaction proves nothing of the kind.
-                if row.get::<_, bool>(4).map_err(e)? { signer(&name).map(&account).and_then(|v| v.as_str().map(String::from)) } else { None },
+                if row.get::<_, bool>(4).map_err(e)? { signer_role(&layouts, &name).map(&account).and_then(|v| v.as_str().map(String::from)) } else { None },
                 accounts.get("artifact").or_else(|| accounts.get("sentry")).and_then(Value::as_str),
                 request.as_str(), a["index"].as_i64(), a["n"].as_i64(), request_b.as_str(), b["index"].as_i64(), b["n"].as_i64()
             ],
         )
         .map_err(|e| e.to_string())?;
     }
-    // The request of the address created last before the instruction (a Record never reads one created after it), unless it
-    // was closed before the instruction too: then none was alive. A close in the instruction's own transaction comes after it.
-    let alive = |column: &str| format!("(SELECT r.request FROM req r JOIN tx c ON c.id = r.create_tx WHERE r.address = s.{column}
-        AND (c.slot < s.slot OR (c.slot = s.slot AND COALESCE(c.position, 0) <= COALESCE(s.position, 0)))
-        AND NOT EXISTS (SELECT 1 FROM ix x JOIN tx k ON k.id = x.tx WHERE k.ok AND x.name = 'CLOSE_REQUEST' AND x.request = r.address
-            AND (k.slot > c.slot OR (k.slot = c.slot AND COALESCE(k.position, 0) > COALESCE(c.position, 0)))
-            AND (k.slot < s.slot OR (k.slot = s.slot AND COALESCE(k.position, 0) < COALESCE(s.position, 0))))
-        ORDER BY c.slot DESC, c.position DESC LIMIT 1)");
     let list = rows(db, &format!("
         WITH linked AS (SELECT s.*, {} AS base, {} AS base_b FROM sentry_ix s)
         SELECT l.time, l.signature, l.ok, l.action, l.signer, l.subject, l.request, l.at_index, l.at_n, r.outcome, r.reason,
                (SELECT signature FROM tx WHERE id = r.create_tx) AS request_created,
                l.request_b, l.at_b_index, l.at_b_n, rb.outcome AS outcome_b
         FROM linked l LEFT JOIN req r ON r.request = l.base LEFT JOIN req rb ON rb.request = l.base_b ORDER BY l.n", alive("request"), alive("request_b")))?;
-    let about = rows(&s, "
-        SELECT (SELECT program FROM tx LIMIT 1) AS program, (SELECT COUNT(*) FROM tx) AS transactions, (SELECT COUNT(*) FROM ix) AS instructions,
-               (SELECT time FROM last_read) AS last_read, (SELECT COUNT(*) FROM pending) AS pending, (SELECT rev FROM build ORDER BY from_slot DESC LIMIT 1) AS upstream")
-        .map_err(|e| format!("{path}: {e}"))?;
-    Ok((about.into_iter().next().unwrap_or_default(), list))
+    Ok((about_index(&s, path)?, list))
+}
+
+/// Whether the decoded data of a lockfile instruction holds only what its decoder writes: counts, keys, hashes, an `at`, and
+/// crate names and versions as the registry sentry's crate accepts them (anything a sender can write is refused otherwise).
+fn lockfile_data_ok(fields: &Value) -> bool {
+    let Some(fields) = fields.as_object() else { return fields.is_null() };
+    let hash = |v: &Value| v.as_str().is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    fields.iter().all(|(k, v)| match k.as_str() {
+        "subject" | "osv_sentry" => v.as_str().is_some_and(|a| is_key(a, 32)),
+        "lockfile_sha256" | "checksum" => hash(v),
+        "root" | "crate" => v.as_str().is_some_and(|c| pqtlsn_registry_sentry::valid_crate(c.as_bytes())),
+        "version" => v.as_str().is_some_and(|c| pqtlsn_registry_sentry::valid_version(c.as_bytes())),
+        "at" => v.as_object().is_some_and(|a| a.len() == 2 && a.get("index").is_some_and(Value::is_u64) && a.get("n").is_some_and(Value::is_u64)),
+        "items" => v.as_array().is_some_and(|items| items.iter().all(|i| i.is_object() && lockfile_data_ok(i))),
+        _ => v.is_u64(),
+    })
+}
+
+/// One row per instruction of the lockfile attestation, oldest first, from its own index (`own_index`), and what that index
+/// is (`about_index`). Only what each transaction shows: who signed, the attestation, the entry an instruction names, which
+/// response of a request's list a Fill or a Flag read, a Flag's kind, the entries a Sweep or a Flag covers, the crates a Post
+/// listed, the program a Create attests about and its package, and the request read, from the instruction's own account list,
+/// joined with this index's request of that address alive then (`alive`), for how it ended. Anything in the file that is not
+/// a key, a signature, an instruction the generated list names (or its tag) or data its decoder writes refuses the file whole.
+fn lockfile(db: &Connection, path: &str, program: &str) -> Res<(Map<String, Value>, Rows)> {
+    let s = own_index(path, program, "lockfile attestation")?;
+    let e = |e: rusqlite::Error| format!("{path}: {e}");
+    let layouts: Value = serde_json::from_str(LOCKFILE_LAYOUTS).map_err(|e| e.to_string())?;
+    db.execute_batch("DROP TABLE IF EXISTS temp.lockfile_ix; CREATE TEMP TABLE lockfile_ix (n, signature, slot, position, time, ok, action, signer, attestation, entry, at_index, at_n, kind, first, count, crates, subject, root, request)").map_err(|e| e.to_string())?;
+    let mut q = s.prepare("SELECT t.signature, t.slot, t.position, t.block_time, t.ok, i.name, i.accounts, i.fields FROM ix i JOIN tx t ON t.id = i.tx ORDER BY t.slot, t.position, i.tx, i.pos").map_err(e)?;
+    let mut r = q.query([]).map_err(e)?;
+    let mut n = 0;
+    while let Some(row) = r.next().map_err(e)? {
+        let (signature, name, accounts, fields): (String, String, String, Option<String>) = (row.get(0).map_err(e)?, row.get(5).map_err(e)?, row.get(6).map_err(e)?, row.get(7).map_err(e)?);
+        let accounts: Map<String, Value> = serde_json::from_str(&accounts).map_err(|_| format!("{path}: accounts that are not a list of names"))?;
+        let f: Value = fields.as_deref().map(serde_json::from_str).transpose().map_err(|_| format!("{path}: fields that are not JSON"))?.unwrap_or(Value::Null);
+        if !is_key(&signature, 64) || !named(&layouts, &name) || !accounts.values().all(|a| a.as_str().is_some_and(|a| is_key(a, 32))) || !lockfile_data_ok(&f) {
+            return Err(format!("{path}: a row that is not a signature, an instruction of the lockfile attestation, its keys and its data"));
+        }
+        let account = |role: &str| accounts.get(role).and_then(Value::as_str).map(String::from);
+        let ok = row.get::<_, bool>(4).map_err(e)?;
+        // A Flag's kind by the name the generated layouts give it.
+        let kind = f["kind"].as_u64().map(|k| layouts["kinds"][&name][k.to_string()]["name"].as_str().map_or_else(|| format!("kind {k}"), String::from));
+        let count = if name == "Create" { f["n_entries"].as_u64() } else { f["n"].as_u64() };
+        let crates = f["items"].as_array().map(|items| items.iter().map(|i| format!("{} {}", i["crate"].as_str().unwrap_or(""), i["version"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "));
+        n += 1;
+        db.execute(
+            "INSERT INTO lockfile_ix VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            params![
+                n, signature, row.get::<_, i64>(1).map_err(e)?, row.get::<_, Option<i64>>(2).map_err(e)?, row.get::<_, Option<i64>>(3).map_err(e)?, ok, name,
+                // The program checks that account signed; a failed transaction proves nothing of the kind.
+                if ok { signer_role(&layouts, &name).and_then(account) } else { None },
+                account("attestation"), f["index"].as_u64(), f["at"]["index"].as_u64(), f["at"]["n"].as_u64(), kind, f["first"].as_u64(), count, crates,
+                f["subject"].as_str(), f["root"].as_str(), account("request")
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let list = rows(db, &format!("
+        WITH linked AS (SELECT s.*, {} AS base FROM lockfile_ix s)
+        SELECT l.time, l.signature, l.ok, l.action, l.signer, l.attestation, l.entry, l.at_index, l.at_n, l.kind, l.first, l.count, l.crates,
+               l.subject, l.root, l.request, r.outcome, r.reason, (SELECT signature FROM tx WHERE id = r.create_tx) AS request_created
+        FROM linked l LEFT JOIN req r ON r.request = l.base ORDER BY l.n", alive("request")))?;
+    Ok((about_index(&s, path)?, list))
 }
 
 /// Whether `s` is base58 for exactly `bytes` bytes: a key (32) or a transaction's signature (64).
@@ -1753,6 +1857,82 @@ mod tests {
         ];
         for path in bad.iter().chain([&good]) {
             assert!(path == &good || sentry(&db, path, &program).is_err(), "{path} was read");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    /// A lockfile attestation's Fill and Flag name the request they read, linked to the one of that address alive when they ran
+    /// (not one closed before); a Fill is anyone's and names no signer, a Flag's signer is its payer only where the transaction
+    /// succeeded; a Flag's kind is named by the generated layouts, a Post lists its crates, a Create its subject and package.
+    #[test]
+    fn a_lockfile_instruction_links_the_request_alive_when_it_ran() {
+        let (base, program, address, attestation) = (key(1, 32), key(3, 32), key(40, 32), key(8, 32));
+        let mut db = db::open(":memory:").unwrap();
+        put(&mut db, &base, 10, true, "CREATE_REQUEST", &[("request", address.clone())]);
+        put(&mut db, &base, 11, true, "CLOSE_REQUEST", &[("request", address.clone())]);
+        put(&mut db, &base, 20, true, "CREATE_REQUEST", &[("request", address.clone())]);
+        let fill = |slot: u8| (slot, "Fill", vec![("attestation", attestation.clone()), ("request", address.clone())], Some(json!({ "index": 3, "at": { "index": 2, "n": 12 } })));
+        let flag = |slot: u8| (slot, "Flag", vec![("payer", key(7, 32)), ("attestation", attestation.clone()), ("request", address.clone())], Some(json!({ "index": 10, "kind": 2, "first": 0, "n": 12 })));
+        let list = [
+            (5, "Create", vec![("payer", key(7, 32)), ("attestation", attestation.clone())], Some(json!({ "subject": key(9, 32), "quorum": 1, "n_entries": 12, "root": "pqtlsn-devnet-flagged" }))),
+            (6, "Post", vec![("payer", key(7, 32)), ("attestation", attestation.clone())], Some(json!({ "n": 2, "items": [{ "crate": "log", "version": "0.4.10", "checksum": "00".repeat(32) }, { "crate": "time", "version": "0.3.36", "checksum": "11".repeat(32) }] }))),
+            fill(15), fill(25), flag(26), flag(250),
+        ];
+        let rows: Vec<(u8, &str, &[(&str, String)], Option<Value>)> = list.iter().map(|(s, n, a, f)| (*s, *n, a.as_slice(), f.clone())).collect();
+        let path = sentry_index("lockfile-link", &program, &rows);
+        compute(&db).unwrap();
+        let (about, got) = lockfile(&db, &path, &program).unwrap();
+        assert_eq!((&about["program"], &about["transactions"], &about["instructions"]), (&json!(program), &json!(6), &json!(6)));
+        let pick = |r: &Map<String, Value>| (r["action"].clone(), r["signer"].clone(), r["entry"].clone(), r["kind"].clone(), r["count"].clone(), r["request_created"].clone(), r["outcome"].is_string());
+        let (null, created) = (Value::Null, json!(key(20, 64)));
+        assert_eq!(got.iter().map(pick).collect::<Vec<_>>(), [
+            (json!("Create"), json!(key(7, 32)), null.clone(), null.clone(), json!(12), null.clone(), false),
+            (json!("Post"), json!(key(7, 32)), null.clone(), null.clone(), json!(2), null.clone(), false),
+            // Its request was closed at slot 11: none of that address was alive at 15. A Fill names no signer.
+            (json!("Fill"), null.clone(), json!(3), null.clone(), null.clone(), null.clone(), false),
+            (json!("Fill"), null.clone(), json!(3), null.clone(), null.clone(), created.clone(), true),
+            (json!("Flag"), json!(key(7, 32)), json!(10), json!("ADVISORY"), json!(12), created.clone(), true),
+            // A failed one: its payer is not shown as having signed.
+            (json!("Flag"), null.clone(), json!(10), json!("ADVISORY"), json!(12), created, true),
+        ]);
+        assert_eq!((&got[0]["subject"], &got[0]["root"], &got[1]["crates"]), (&json!(key(9, 32)), &json!("pqtlsn-devnet-flagged"), &json!("log 0.4.10, time 0.3.36")));
+        assert!(got.iter().all(|r| r["attestation"] == json!(attestation)));
+        assert_eq!((&got[2]["at_index"], &got[2]["at_n"], &got[2]["request"]), (&json!(2), &json!(12), &json!(address)));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The lockfile attestation's index is its own alone and holds only keys, signatures, instructions its generated list names
+    /// (or their tag) and data its decoder writes, or it is refused whole: another program's, markup in a crate, a version or
+    /// a name, a key or a hash where one stands that is not one, a field its decoder never writes.
+    #[test]
+    fn a_lockfile_index_that_is_not_the_lockfile_s_is_refused() {
+        let (program, other) = (key(3, 32), key(2, 32));
+        let db = db::open(":memory:").unwrap();
+        compute(&db).unwrap();
+        let accounts = vec![("payer", key(6, 32)), ("attestation", key(9, 32))];
+        let make = |name: &str, p: &str, ix: &str, fields: Option<Value>| sentry_index(name, p, &[(5, ix, accounts.as_slice(), fields)]);
+        let item = |krate: &str, version: &str, checksum: &str| Some(json!({ "n": 1, "items": [{ "crate": krate, "version": version, "checksum": checksum }] }));
+        let hash = "ab".repeat(32);
+        let good = [make("lockfile-good", &program, "Post", item("log", "0.4.10", &hash)), make("lockfile-tag", &program, "tag 9", None), make("lockfile-undecoded", &program, "Fill", Some(json!({})))];
+        for path in &good {
+            assert_eq!(lockfile(&db, path, &program).unwrap().1.len(), 1, "{path}");
+        }
+        let bad = [
+            make("lockfile-other", &other, "Post", item("log", "0.4.10", &hash)),
+            make("lockfile-markup-crate", &program, "Post", item("<img src=x onerror=alert(1)>", "0.4.10", &hash)),
+            make("lockfile-markup-version", &program, "Post", item("log", "<script>alert(1)</script>", &hash)),
+            make("lockfile-short-hash", &program, "Post", item("log", "0.4.10", "ab")),
+            make("lockfile-markup-root", &program, "Create", Some(json!({ "subject": key(9, 32), "root": "<b>x</b>" }))),
+            make("lockfile-markup-subject", &program, "Create", Some(json!({ "subject": "<b>x</b>" }))),
+            make("lockfile-odd-field", &program, "Fill", Some(json!({ "index": 1, "note": "<b>x</b>" }))),
+            make("lockfile-odd-at", &program, "Fill", Some(json!({ "index": 1, "at": { "index": 0, "n": 1, "x": "<b>" } }))),
+            make("lockfile-sentry-name", &program, "Record", None),
+            make("lockfile-markup-name", &program, "<img src=x onerror=alert(1)>", None),
+        ];
+        for path in &bad {
+            assert!(lockfile(&db, path, &program).is_err(), "{path} was read");
+        }
+        for path in good.iter().chain(&bad) {
             std::fs::remove_file(path).unwrap();
         }
     }

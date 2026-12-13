@@ -144,21 +144,29 @@ def index_faults(raw, summary, steps):
     return faults
 
 
-def sentry_faults(raw, about, rows):
-    """What is wrong with the published registry sentry index, given what the page says of it (`about`) and its rows: one row
-    for each instruction it holds, and no instruction of a successful transaction left undecoded (a name `tag N`, a role
-    `account_N`: the generated layouts no longer fit the program). A failed one may be anything: anyone can send one."""
+def program_index_faults(raw, about, rows, with_data=()):
+    """What is wrong with the published index of a program built on sol-pqtlsn (the registry sentry's, the lockfile
+    attestation's), given what the page says of it (`about`) and its rows: one row for each instruction it holds, and no
+    instruction of a successful transaction left undecoded (a name `tag N`, a role `account_N`, data fields `{}` that did not
+    parse: the generated layouts no longer fit the program). A failed one may be anything: anyone can send one."""
     with tempfile.TemporaryDirectory() as d:
-        (Path(d) / "sentry.db").write_bytes(raw)
-        db = sqlite3.connect(f"file:{d}/sentry.db?mode=ro", uri=True)
+        (Path(d) / "own.db").write_bytes(raw)
+        db = sqlite3.connect(f"file:{d}/own.db?mode=ro", uri=True)
         faults = ["not sound"] * (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok")
         faults += ["in WAL mode: does not open read-only alone"] * (db.execute("PRAGMA journal_mode").fetchone()[0] != "delete")
         n, i = db.execute("SELECT (SELECT COUNT(*) FROM tx), (SELECT COUNT(*) FROM ix)").fetchone()
         faults += [f"{n} transactions, the page counts {about['transactions']}"] * (n != about["transactions"])
         faults += [f"{i} instructions, the page counts {about['instructions']} and lists {len(rows)}"] * (not i == about["instructions"] == len(rows))
-        (undecoded,) = db.execute("SELECT COUNT(*) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND (name GLOB 'tag *' OR EXISTS (SELECT 1 FROM json_each(ix.accounts) WHERE key GLOB 'account_[0-9]*'))").fetchone()
+        (undecoded,) = db.execute("SELECT COUNT(*) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND (name GLOB 'tag *' OR fields = '{}' OR EXISTS (SELECT 1 FROM json_each(ix.accounts) WHERE key GLOB 'account_[0-9]*'))").fetchone()
         faults += [f"{undecoded} instructions of successful transactions not decoded"] * bool(undecoded)
-        # The sentry's own, and the very instructions the page lists, not others of the same number.
+        # The instructions that carry data (`with_data`) keep what was decoded of it, and a response's place is in its list.
+        marks = ",".join("?" * len(with_data))
+        (bare,) = db.execute(f"SELECT COUNT(*) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name IN ({marks}) AND (fields IS NULL OR json_valid(fields) = 0 OR fields = '{{}}')", tuple(with_data)).fetchone()
+        faults += [f"{bare} instructions of successful transactions without their data"] * bool(bare)
+        (beyond,) = db.execute("""SELECT COUNT(*) FROM ix JOIN tx ON tx.id = ix.tx, json_tree(ix.fields) j WHERE ok AND json_valid(ix.fields) AND j.key IN ('at', 'at_a', 'at_b')
+            AND NOT COALESCE(json_extract(j.value, '$.index') < json_extract(j.value, '$.n'), 0)""").fetchone()
+        faults += [f"{beyond} responses placed beyond their list"] * bool(beyond)
+        # The program's own, and the very instructions the page lists, not others of the same number.
         programs = {p for (p,) in db.execute("SELECT DISTINCT program FROM tx")}
         faults += [f"transactions of {sorted(programs - {about.get('program')})}"] * bool(programs - {about.get("program")})
         held = sorted(db.execute("SELECT tx.signature, ix.name FROM ix JOIN tx ON tx.id = ix.tx"))
@@ -321,6 +329,9 @@ def page():
     sentry = s.get("sentry") or {}
     hours = (time.time() - sentry.get("last_read", 0)) / 3600
     check("the registry sentry's index read the chain within two days, all of it", hours < 48 and sentry.get("pending") == 0 and sentry.get("program") == deployments["registry sentry"]["program"], f"{hours:.0f} h ago, {sentry.get('pending')} left" if sentry else "not on the page")
+    lockfile = s.get("lockfile") or {}
+    hours = (time.time() - lockfile.get("last_read", 0)) / 3600
+    check("the lockfile attestation's index read the chain within two days, all of it", hours < 48 and lockfile.get("pending") == 0 and lockfile.get("program") == deployments["lockfile attestation"]["program"], f"{hours:.0f} h ago, {lockfile.get('pending')} left" if lockfile else "not on the page")
 
 
 def data():
@@ -331,9 +342,14 @@ def data():
     faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != said)
     check("the published index is whole, and what the page was drawn from", not faults, faults or "")
     raw = fetch(f"{SITE}/sentry.db", raw=True)
-    faults = sentry_faults(raw, s["summary"]["sentry"], s["sentry"])
+    faults = program_index_faults(raw, s["summary"]["sentry"], s["sentry"], ("Record", "Contradict"))
     faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != fetch(f"{SITE}/sentry.db.sha256").split()[0])
     check("the published registry sentry index is whole, decoded, and what the page was drawn from", not faults, faults or "")
+    raw = fetch(f"{SITE}/lockfile.db", raw=True)
+    lockfile_fields = json.loads((ROOT / "indexer/layouts-lockfile.json").read_text())["fields"]
+    faults = program_index_faults(raw, s["summary"]["lockfile"], s["lockfile"], tuple(n for n, f in lockfile_fields.items() if f))
+    faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != fetch(f"{SITE}/lockfile.db.sha256").split()[0])
+    check("the published lockfile attestation index is whole, decoded, and what the page was drawn from", not faults, faults or "")
     frozen = [f for f in TRACKED if f.startswith("web/public/archive/")]
     changed = [f for f in frozen if hashlib.sha256(fetch(f"{SITE}/{f.removeprefix('web/public/')}", raw=True)).digest() != hashlib.sha256((ROOT / f).read_bytes()).digest()]
     check(f"the archive's {len(frozen)} files are published as committed", not changed, changed or "")
@@ -343,7 +359,7 @@ def program():
     """The decoders are for the builds that run: read with another, every number could be wrong. A deployment with no index of
     ours has had no transaction but its deployment, as the page says."""
     deployments = json.loads((ROOT / "indexer/deployment.json").read_text())
-    revs = {d["rev"] for d in deployments.values()} | {json.loads((ROOT / f"indexer/{f}").read_text())["rev"] for f in ("layouts.json", "layouts-sentry.json")}
+    revs = {d["rev"] for d in deployments.values()} | {json.loads((ROOT / f"indexer/{f}").read_text())["rev"] for f in ("layouts.json", "layouts-sentry.json", "layouts-lockfile.json")}
     revs |= wire_commits((ROOT / "indexer/Cargo.toml").read_text(), (ROOT / "Cargo.lock").read_text())
     revs |= wire_commits((ROOT / "apis/Cargo.toml").read_text(), (ROOT / "apis/Cargo.lock").read_text())
     check("the decoders, their layouts and the deployments are of one commit", len(revs) == 1, revs if len(revs) > 1 else "")

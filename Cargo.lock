@@ -608,12 +608,27 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bs58",
+ "pqtlsn-lockfile-attestation",
  "pqtlsn-registry-sentry",
  "pqtlsn-sol-wire",
  "rusqlite",
  "serde_json",
  "tungstenite",
  "ureq",
+]
+
+[[package]]
+name = "pqtlsn-lockfile-attestation"
+version = "0.1.0"
+source = "git+https://github.com/emberian/pqtlsn?rev=4b7a520dfff90b30e2ce4d90c6499f720a1c9b59#4b7a520dfff90b30e2ce4d90c6499f720a1c9b59"
+dependencies = [
+ "pinocchio",
+ "pinocchio-system",
+ "pqtlsn-registry-sentry",
+ "pqtlsn-sol-program",
+ "pqtlsn-sol-token",
+ "pqtlsn-sol-wire",
+ "pqtlsn-wire",
 ]
 
 [[package]]

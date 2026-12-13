@@ -15,6 +15,14 @@
     "sha256": "c202b879a2d32d338ecef9cdb604b4e40a47be3efe70c4fbc01626aa036adac4",
     "index": "sentry.db"
   },
+  "lockfile attestation": {
+    "program": "3APsKsVfativarp96qeeGXC9GBB9A72pJfcVNQgXSnYX",
+    "deploy_slot": 532481451,
+    "deploy_tx": "2YxX6ZpPtEY94Rm2xFb2HicjswJnAPdPhtwnrA8LASmHBgM1HGM5puJoDt7b75TzXDq2ziPPDgU51rV8at36GsNF",
+    "rev": "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59",
+    "sha256": "58ccd8573ac98e6bf4e2e448f5e6441ace480a2eb372f6e273d9c6a5c1a1f4b9",
+    "index": "lockfile.db"
+  },
   "conditional payments (escrow)": {
     "program": "33xxZQhFCBv5EnBXLndKUkwqqBp2dHAtTcQK7nt3wTgT",
     "deploy_slot": 532481399,

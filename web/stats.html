@@ -199,6 +199,27 @@
         <ul id="unindexed" class="note"></ul>
       </div>
 
+      <div id="lockfile-part" hidden>
+        <h2>Programs built on sol-pqtlsn: the lockfile attestation</h2>
+        <p class="note">
+          Every instruction of upstream's lockfile attestation <span id="lockfile-program">…</span>
+          (<span id="lockfile-meta">…</span>), from its own index (<a href="lockfile.db">download it</a>), newest first. An
+          attestation lists the crates.io entries of a program's <code>Cargo.lock</code> and counts the registry sentry's readings of
+          each; anyone can flag a listed version as yanked or under an advisory. Names, accounts and data fields come from the
+          attestation's own documentation at the commit we pin, checked against its program; a Create's terms and a reading's position
+          are read by upstream's crates. Only what each transaction shows: who signed (a Fill is anyone's, and names no signer), the
+          attestation, what the instruction names (entries numbered from 0, as the program numbers them; a Post's crates and versions
+          as its sender wrote them, in the form the program accepts), which response of a request's list a <b>Fill</b> or a
+          <b>Flag</b> read, and that request, from the instruction's own accounts, with how it ended in the index above.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time (UTC)</th><th>Action</th><th>Signer</th><th>Attestation</th><th>What</th><th>Response</th><th>Request read</th><th>How it ended</th><th>Transaction</th></tr></thead>
+            <tbody id="lockfile"></tbody>
+          </table>
+        </div>
+      </div>
+
       <h2 id="apis">Which public APIs work with pqtlsn</h2>
       <p class="note">
         Measured once a week from a <b>GitHub runner</b>, never from a machine of ours, with upstream's <code>pqtlsn</code> command

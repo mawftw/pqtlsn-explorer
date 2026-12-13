@@ -94,6 +94,7 @@ jobs:
         run: |
           echo "PROGRAM=$(jq -er '.["sol-pqtlsn"].program' indexer/deployment.json)" >> "$GITHUB_ENV"
           echo "SENTRY=$(jq -er '.["registry sentry"].program' indexer/deployment.json)" >> "$GITHUB_ENV"
+          echo "LOCKFILE=$(jq -er '.["lockfile attestation"].program' indexer/deployment.json)" >> "$GITHUB_ENV"
       - name: Stop if upstream moved a devnet program
         run: |
           # A redeploy gets a new id; reading the old one would keep publishing a stale page without a word. Each deployment is
@@ -181,6 +182,33 @@ jobs:
           mv published-sentry.db sentry.db
           echo "starting from the published sentry index"
           rm published.json
+      # The lockfile attestation's own index, the same way.
+      - id: lockfile-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: lockfile.db
+          key: lockfile-${{ env.LOCKFILE }}-${{ github.run_id }}
+          restore-keys: lockfile-${{ env.LOCKFILE }}-
+      - name: Without a cached lockfile index, start from the published one
+        if: steps.lockfile-cache.outputs.cache-matched-key == ''
+        run: |
+          code=$(curl -sS --retry 3 -o published.json -w '%{http_code}' "$SITE/stats.json" || true)
+          if [ "$code" = 404 ]; then
+            echo "nothing published yet: reading the lockfile attestation's history from the start"; exit 0
+          elif [ "$code" != 200 ]; then
+            echo "::error::$SITE/stats.json answered '$code'; not starting over"; exit 1
+          fi
+          published=$(jq -r '.summary.lockfile.program // empty' published.json)
+          if [ "$published" != "$LOCKFILE" ]; then
+            echo "no index of $LOCKFILE is published: reading its history from the start"; rm published.json; exit 0
+          fi
+          curl -fsSL --retry 3 -o published-lockfile.db "$SITE/lockfile.db"
+          echo "$(curl -fsSL --retry 3 "$SITE/lockfile.db.sha256" | cut -c1-64)  published-lockfile.db" | sha256sum -c -
+          [ "$(sqlite3 published-lockfile.db 'PRAGMA integrity_check')" = ok ]
+          [ "$(sqlite3 published-lockfile.db 'SELECT COUNT(*) FROM tx')" -ge "$(jq -e .summary.lockfile.transactions published.json)" ]
+          mv published-lockfile.db lockfile.db
+          echo "starting from the published lockfile index"
+          rm published.json
       - name: Test before reading, so a broken decoder never reaches the page
         run: cargo test -q -p pqtlsn-explorer-indexer
       - name: Read new transactions into the index
@@ -193,10 +221,14 @@ jobs:
         # The same reader, with the sentry's decoder; it stops at another build of the sentry as it does for sol-pqtlsn.
         timeout-minutes: 30
         run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$SENTRY" --db sentry.db > /dev/null
+      - name: Read the lockfile attestation's new transactions into its own index
+        # The same reader, with the lockfile attestation's decoder.
+        timeout-minutes: 30
+        run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$LOCKFILE" --db lockfile.db > /dev/null
       - name: Put everything read into the one file that is cached
         # A backfill stopped by its time limit leaves its last transactions in SQLite's side file.
         if: ${{ !cancelled() && hashFiles('index.db') != '' }}
-        run: for f in index.db sentry.db; do if [ -f "$f" ]; then sqlite3 "$f" 'PRAGMA wal_checkpoint(TRUNCATE)'; fi; done
+        run: for f in index.db sentry.db lockfile.db; do if [ -f "$f" ]; then sqlite3 "$f" 'PRAGMA wal_checkpoint(TRUNCATE)'; fi; done
       # Also when the backfill failed midway: what it read is kept, and the next run goes on from there.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !cancelled() && hashFiles('index.db') != '' }}
@@ -208,12 +240,33 @@ jobs:
         with:
           path: sentry.db
           key: sentry-${{ env.SENTRY }}-${{ github.run_id }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && hashFiles('lockfile.db') != '' }}
+        with:
+          path: lockfile.db
+          key: lockfile-${{ env.LOCKFILE }}-${{ github.run_id }}
       - name: Write stats.json
         run: |
           mkdir -p web/public
-          # With the one archived deployment, for the keys seen in both, and the registry sentry's index.
-          cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json --sentry sentry.db \
+          # With the one archived deployment, for the keys seen in both, and the indexes of the registry sentry and the lockfile
+          # attestation.
+          cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json --sentry sentry.db --lockfile lockfile.db \
             --archive web/public/archive/6XuB9BsdVnwpGC8d8RdfE9yJ5n3ersiJExCHZDhQd55u/index.db > web/public/stats.json
+      - name: Never publish fewer transactions of a program than the page already shows
+        run: |
+          # Whatever the index started from (a cache, the published copy, the ledger), what is published only grows: an
+          # endpoint that no longer serves old transactions must not shorten the record.
+          code=$(curl -sS --retry 3 -o published.json -w '%{http_code}' "$SITE/stats.json" || true)
+          if [ "$code" = 404 ]; then echo "nothing published yet"; exit 0; fi
+          [ "$code" = 200 ] || { echo "::error::$SITE/stats.json answered '$code'"; exit 1; }
+          for part in '.summary' '.summary.sentry' '.summary.lockfile'; do
+            was=$(jq -r "($part.program // \"\") + \" \" + (($part.transactions // 0) | tostring)" published.json)
+            now=$(jq -r "($part.program // \"\") + \" \" + (($part.transactions // 0) | tostring)" web/public/stats.json)
+            if [ "${was% *}" = "${now% *}" ] && [ "${now#* }" -lt "${was#* }" ]; then
+              echo "::error::$part: ${now#* } transactions of ${now% *}, the page shows ${was#* }"; exit 1
+            fi
+          done
+          rm published.json
       - name: This week's API table
         if: needs.apis.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -242,8 +295,9 @@ jobs:
           npm run build
           # The stats page is the front page, and the index is published beside it.
           cp dist/stats.html dist/index.html
-          # A compact copy, out of WAL mode: a WAL file downloaded alone does not open read-only. The sentry's index the same way.
-          for f in index.db sentry.db; do
+          # A compact copy, out of WAL mode: a WAL file downloaded alone does not open read-only. The sentry's and the lockfile
+          # attestation's indexes the same way.
+          for f in index.db sentry.db lockfile.db; do
             sqlite3 "../$f" "VACUUM INTO 'dist/$f'"
             [ "$(sqlite3 -readonly "dist/$f" 'PRAGMA integrity_check')" = ok ]
             for t in tx ix token_change sol_change unreleased request_event; do
@@ -253,9 +307,9 @@ jobs:
           done
       - name: Refuse to publish local paths
         run: |
-          # Only the files we build: stats.json and index.db hold chain data, which anyone can write
+          # Only the files we build: stats.json and the indexes hold chain data, which anyone can write
           # (a request for a URL with /home/ in it must not stop publishing).
-          if grep -r -a -l -E '/Users/|/home/' web/dist --exclude=stats.json --exclude=index.db --exclude=sentry.db; then
+          if grep -r -a -l -E '/Users/|/home/' web/dist --exclude=stats.json --exclude=index.db --exclude=sentry.db --exclude=lockfile.db; then
             echo "a local path is in the build"; exit 1
           fi
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

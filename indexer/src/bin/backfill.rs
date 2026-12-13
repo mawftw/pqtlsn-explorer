@@ -8,8 +8,8 @@
 //! at the time. Each transaction goes into the index (`db.rs`) with its program instructions and its
 //! token balance changes; a transaction already there is not read again, so a second run only adds
 //! what is new. Instruction names and account lists come from `layouts.json`, generated from the
-//! wire crate, or for the registry sentry from `layouts-sentry.json` (`scripts/gen-layouts.sh`). One index file holds one
-//! program's transactions.
+//! wire crate, for the registry sentry from `layouts-sentry.json` and for the lockfile attestation from `layouts-lockfile.json`
+//! (`scripts/gen-layouts.sh`). One index file holds one program's transactions.
 //!
 //! For a program `indexer/deployment.json` names, it reads only what the build this decoder was made
 //! for ran: at the transaction that deploys another at the same address it stops with an error, having

@@ -69,23 +69,26 @@ expect("index", [], index, "SELECT 1;", [("SELECT 1", "DELETE FROM ix"), ("SELEC
     ("SELECT 1", "DELETE FROM request_event WHERE tx = 1"), ("SELECT 1", "UPDATE request_event SET request = 'B'"), ("SELECT 1", "INSERT INTO request_event VALUES (2, 0, 0, 'B')"),
     ("SELECT 1", "DELETE FROM sol_change WHERE account = 'Q'"), ("SELECT 1", "DELETE FROM sol_change WHERE tx = 3")])
 
-def sentry_index(script):
+def own_index(script):
     with tempfile.TemporaryDirectory() as d:
         db = sqlite3.connect(f"{d}/s.db")
-        db.executescript("""CREATE TABLE tx (id INTEGER PRIMARY KEY, ok, program, signature); CREATE TABLE ix (tx, pos, name, accounts);
+        db.executescript("""CREATE TABLE tx (id INTEGER PRIMARY KEY, ok, program, signature); CREATE TABLE ix (tx, pos, name, accounts, fields);
             INSERT INTO tx VALUES (1, 1, 'S', 'a'), (2, 1, 'S', 'b'), (3, 0, 'S', 'c');
-            INSERT INTO ix VALUES (1, 0, 'Record', '{"caller": "A", "request": "R"}'), (2, 0, 'Track', '{"payer": "A"}'), (2, 1, 'Track', '{"payer": "A"}'),
-                (3, 0, 'tag 9', '{"account_0": "A"}');""" + script)
+            INSERT INTO ix VALUES (1, 0, 'Record', '{"caller": "A", "request": "R"}', '{"at": {"index": 0, "n": 1}}'), (2, 0, 'Track', '{"payer": "A"}', NULL),
+                (2, 1, 'Track', '{"payer": "A"}', NULL), (3, 0, 'tag 9', '{"account_0": "A"}', '{}');""" + script)
         db.close()
         rows = [{"signature": s, "action": a} for s, a in (("a", "Record"), ("b", "Track"), ("b", "Track"), ("c", "tag 9"))]
-        return c.sentry_faults(Path(f"{d}/s.db").read_bytes(), {"program": "S", "transactions": 3, "instructions": 4}, rows)
+        return c.program_index_faults(Path(f"{d}/s.db").read_bytes(), {"program": "S", "transactions": 3, "instructions": 4}, rows, ("Record", "Contradict"))
 
 
-# A failed transaction may hold anything; a successful one must be decoded whole.
-expect("sentry index", [], sentry_index, "SELECT 1;", [("SELECT 1", "DELETE FROM ix WHERE tx = 2 AND pos = 1"), ("SELECT 1", "DELETE FROM tx WHERE id = 3"), ("SELECT 1", "PRAGMA journal_mode = WAL"),
+# The index of a program built on sol-pqtlsn (the sentry's, the lockfile attestation's): a failed transaction may hold
+# anything; a successful one must be decoded whole, its data fields included.
+expect("own index", [], own_index, "SELECT 1;", [("SELECT 1", "UPDATE ix SET fields = '{}' WHERE tx = 1"), ("SELECT 1", "DELETE FROM ix WHERE tx = 2 AND pos = 1"), ("SELECT 1", "DELETE FROM tx WHERE id = 3"), ("SELECT 1", "PRAGMA journal_mode = WAL"),
     ("SELECT 1", "UPDATE ix SET name = 'tag 7' WHERE tx = 1"), ("SELECT 1", """UPDATE ix SET accounts = '{"caller": "A", "account_6": "B"}' WHERE tx = 1"""),
-    ("SELECT 1", "INSERT INTO ix VALUES (1, 1, 'Record', '{}')"), ("SELECT 1", "UPDATE tx SET program = 'T' WHERE id = 2"),
-    ("SELECT 1", "UPDATE tx SET signature = 'z' WHERE id = 1"), ("SELECT 1", "UPDATE ix SET name = 'Contradict' WHERE tx = 1")])
+    ("SELECT 1", "INSERT INTO ix VALUES (1, 1, 'Record', '{}', NULL)"), ("SELECT 1", "UPDATE tx SET program = 'T' WHERE id = 2"),
+    ("SELECT 1", "UPDATE tx SET signature = 'z' WHERE id = 1"), ("SELECT 1", "UPDATE ix SET name = 'Contradict' WHERE tx = 1"),
+    ("SELECT 1", "UPDATE ix SET fields = NULL WHERE tx = 1"), ("SELECT 1", """UPDATE ix SET fields = '{"at": {"index": 3, "n": 1}}' WHERE tx = 1"""),
+    ("SELECT 1", """UPDATE ix SET fields = '{"at": {"index": 0}}' WHERE tx = 1""")])
 
 DEPLOYMENTS = {"registry sentry": {"program": "9Lr7roZL", "rev": "4b7a520dff", "sha256": "c202b8", "deploy_tx": "4qi7M6Wv"}}
 DOC = """| | address | built from | SHA-256 of the `.so` | size |
@@ -129,39 +132,72 @@ for case, want in {"ours": "goes on from it", "nothing yet": "reads from the sta
 for case in ("down", "empty", "not JSON", "odd program", "shorter", "other bytes"):
     expect(f"start from the published index, {case}", "stops", restore, case, [])
 
-# The same for the registry sentry's index: its own step, its own file, its block in the published summary.
-sentry_step = next(s["run"] for s in c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"] if s.get("name", "").startswith("Without a cached sentry index"))
+# The same for the indexes of the registry sentry and the lockfile attestation: each its own step, its own file, its block in
+# the published summary.
 SENTRY = "9Lr7roZLtrFMox8ryiiAb8Zm9VQdgejm9E76hBgGQq1P"
+LOCKFILE = "3APsKsVfativarp96qeeGXC9GBB9A72pJfcVNQgXSnYX"
 
 
-def restore_sentry(case):
+def restore_own(case, step_name, key, var, program, file):
+    step = next(s["run"] for s in c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"] if s.get("name", "").startswith(step_name))
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         db = sqlite3.connect(d / "web.db")
         db.executescript("CREATE TABLE tx (id); INSERT INTO tx VALUES (1), (2);")
         db.close()
         digest = c.hashlib.sha256((d / "web.db").read_bytes()).hexdigest()
-        block = lambda program, n: f'{{"summary":{{"program":"{OURS}","sentry":{{"program":"{program}","transactions":{n}}}}}}}'
-        code, stats, named = {"ours": (200, block(SENTRY, 2), digest), "nothing yet": (404, "x", ""), "none published": (200, f'{{"summary":{{"program":"{OURS}"}}}}', digest),
-                              "another's": (200, block(SENTRY[:-1] + "Q", 2), digest), "down": (503, "x", ""), "not JSON": (200, "<html>", digest),
-                              "shorter": (200, block(SENTRY, 3), digest), "other bytes": (200, block(SENTRY, 2), "0" * 64)}[case]
+        block = lambda program, n: f'{{"summary":{{"program":"{OURS}","{key}":{{"program":"{program}","transactions":{n}}}}}}}'
+        # Another program's block alone: the sentry's where the lockfile attestation's is looked for, and the other way.
+        other = "lockfile" if key == "sentry" else "sentry"
+        code, stats, named = {"ours": (200, block(program, 2), digest), "nothing yet": (404, "x", ""), "none published": (200, f'{{"summary":{{"program":"{OURS}"}}}}', digest),
+                              "another's": (200, block(program[:-1] + "Q", 2), digest), "the other's block only": (200, block(program, 2).replace(f'"{key}"', f'"{other}"'), digest),
+                              "down": (503, "x", ""), "not JSON": (200, "<html>", digest),
+                              "shorter": (200, block(program, 3), digest), "other bytes": (200, block(program, 2), "0" * 64)}[case]
         (d / "web.stats").write_text(stats)
         (d / "curl").write_text(f'''#!/bin/bash
 case "$*" in
   *stats.json*) cp web.stats published.json; printf {code} ;;
-  *sha256*) echo "{named}  sentry.db" ;;
-  *sentry.db*) cp web.db published-sentry.db ;;
+  *sha256*) echo "{named}  {file}" ;;
+  *{file}*) cp web.db published-{file} ;;
 esac
 ''')
         (d / "curl").chmod(0o755)
-        ran = subprocess.run(["bash", "-e", "-c", sentry_step], cwd=d, env={"PATH": f"{d}:{os.environ['PATH']}", "SITE": "https://site", "SENTRY": SENTRY}, capture_output=True).returncode
-        return "stops" if ran else "goes on from it" if (d / "sentry.db").exists() else "reads from the start"
+        ran = subprocess.run(["bash", "-e", "-c", step], cwd=d, env={"PATH": f"{d}:{os.environ['PATH']}", "SITE": "https://site", var: program}, capture_output=True).returncode
+        return "stops" if ran else "goes on from it" if (d / file).exists() else "reads from the start"
 
 
-for case, want in {"ours": "goes on from it", "nothing yet": "reads from the start", "none published": "reads from the start", "another's": "reads from the start"}.items():
-    expect(f"start from the published sentry index, {case}", want, restore_sentry, case, [])
-for case in ("down", "not JSON", "shorter", "other bytes"):
-    expect(f"start from the published sentry index, {case}", "stops", restore_sentry, case, [])
+for label, args in {"sentry": ("Without a cached sentry index", "sentry", "SENTRY", SENTRY, "sentry.db"),
+                    "lockfile": ("Without a cached lockfile index", "lockfile", "LOCKFILE", LOCKFILE, "lockfile.db")}.items():
+    for case, want in {"ours": "goes on from it", "nothing yet": "reads from the start", "none published": "reads from the start", "another's": "reads from the start",
+                       "the other's block only": "reads from the start"}.items():
+        expect(f"start from the published {label} index, {case}", want, lambda case: restore_own(case, *args), case, [])
+    for case in ("down", "not JSON", "shorter", "other bytes"):
+        expect(f"start from the published {label} index, {case}", "stops", lambda case: restore_own(case, *args), case, [])
+
+# The step that refuses to publish fewer transactions of a program than the page shows.
+grow_step = next(s["run"] for s in c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"] if s.get("name", "").startswith("Never publish fewer"))
+
+
+def grow(case):
+    page = lambda b, s, l: json.dumps({"summary": {"program": "B", "transactions": b, "sentry": {"program": "S", "transactions": s}, "lockfile": {"program": "L", "transactions": l}}})
+    code, published = {"same": (200, page(86, 24, 14)), "more now": (200, page(80, 20, 10)), "nothing yet": (404, "x"), "down": (503, "x"),
+                       "base shorter": (200, page(87, 24, 14)), "sentry shorter": (200, page(86, 25, 14)), "lockfile shorter": (200, page(86, 24, 15)),
+                       "another program": (200, page(86, 24, 14).replace('"L"', '"M"').replace("14}", "99}")), "none published": (200, '{"summary": {"program": "B", "transactions": 86}}')}[case]
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        (d / "web/public").mkdir(parents=True)
+        (d / "web/public/stats.json").write_text(page(86, 24, 14))
+        (d / "web.stats").write_text(published)
+        (d / "curl").write_text(f'#!/bin/bash\ncp web.stats published.json; printf {code}\n')
+        (d / "curl").chmod(0o755)
+        ran = subprocess.run(["bash", "-e", "-c", grow_step], cwd=d, env={"PATH": f"{d}:{os.environ['PATH']}", "SITE": "https://site"}, capture_output=True).returncode
+        return "stops" if ran else "publishes"
+
+
+for case in ("same", "more now", "nothing yet", "another program", "none published"):
+    expect(f"publish only more, {case}", "publishes", grow, case, [])
+for case in ("down", "base shorter", "sentry shorter", "lockfile shorter"):
+    expect(f"publish only more, {case}", "stops", grow, case, [])
 
 print("all noticed" if not failed else f"{failed} failed")
 sys.exit(bool(failed))

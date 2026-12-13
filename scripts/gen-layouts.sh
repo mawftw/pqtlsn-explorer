@@ -1,7 +1,8 @@
 #!/bin/bash
 # Regenerate indexer/layouts.json (instruction tags, account lists, the missing-release event's tag, the names of the
-# reasons a request ended for) and indexer/layouts-sentry.json (the registry sentry's instruction tags and account lists)
-# from upstream, at the commit indexer/Cargo.toml pins. Nothing in them is written by hand.
+# reasons a request ended for), indexer/layouts-sentry.json (the registry sentry's instruction tags and account lists) and
+# indexer/layouts-lockfile.json (the lockfile attestation's, with its data fields) from upstream, at the commit
+# indexer/Cargo.toml pins. Nothing in them is written by hand.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REV=$(grep -o 'rev = "[0-9a-f]*"' indexer/Cargo.toml | head -1 | grep -o '[0-9a-f]\{40\}')
@@ -34,7 +35,7 @@ for item in items:
     if tag in listed or not all(roles):
         sys.exit(f"tag {tag} listed twice, or an empty account name")
     listed[tag] = (name, roles)
-body = re.search(r"match op \{(.*?)\n\s*_ => ", program, re.S)
+body = re.search(r"match op \{(.*?)\n\s*_ => Err\(no\(refuse::TERMS\)\),\n", program, re.S)
 lines = [l.strip() for l in (body[1] if body else "").splitlines() if l.strip() and not l.strip().startswith("//")]
 odd = [l for l in lines if not re.fullmatch(r"\d+ => \w+\(id, a, d\),", l)]
 if odd:
@@ -47,6 +48,11 @@ json.dump({"rev": rev, "tags": {n: t for t, (n, _) in sorted(listed.items())}, "
 print()
 EOF
 mv "$NEW" indexer/layouts-sentry.json
+# The lockfile attestation's, read the same way but with more of its documentation's forms (scripts/gen-lockfile-layouts.py
+# says which; scripts/test-gen-layouts.py tests it on broken copies).
+NEW=indexer/layouts-lockfile.json.new
+python3 -I scripts/gen-lockfile-layouts.py "$REV" reference/pqtlsn/sol/lockfile/src/lib.rs reference/pqtlsn/sol/lockfile/src/program.rs > "$NEW"
+mv "$NEW" indexer/layouts-lockfile.json
 NEW=indexer/layouts.json.new
 # Run upstream's generator, so that the result is of the pinned code.
 # The wire crate lives in upstream's `sol` workspace (sol/wire) since be439d1.
@@ -61,4 +67,4 @@ json.dump({"rev": sys.argv[1], "tags": d["tags"], "accounts": d["accounts"], "un
            "tls_faults": {v: k for k, v in re.findall(r"pub const (\w+): u32 = (\d+);", faults)}}, sys.stdout, indent=1)
 print()' "$REV" > "$NEW"
 mv "$NEW" indexer/layouts.json
-echo "indexer/layouts.json and indexer/layouts-sentry.json from $REV"
+echo "indexer/layouts.json, indexer/layouts-sentry.json and indexer/layouts-lockfile.json from $REV"

@@ -1,0 +1,255 @@
+{
+ "rev": "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59",
+ "tags": {
+  "Create": 0,
+  "Post": 1,
+  "Fill": 2,
+  "Seal": 3,
+  "Reclaim": 4,
+  "Close": 5,
+  "Flag": 6,
+  "Sweep": 7,
+  "Reuse": 8
+ },
+ "accounts": {
+  "Create": [
+   "payer s w",
+   "attestation s w",
+   "sentry",
+   "subject",
+   "program_data",
+   "escrow w",
+   "mint",
+   "token",
+   "system",
+   "authority s"
+  ],
+  "Post": [
+   "payer s",
+   "attestation w"
+  ],
+  "Fill": [
+   "attestation w",
+   "sentry",
+   "request",
+   "results",
+   "escrow w",
+   "requester_token w",
+   "mint",
+   "token"
+  ],
+  "Seal": [
+   "payer s",
+   "attestation w",
+   "payer_token w",
+   "escrow w",
+   "mint",
+   "token"
+  ],
+  "Reclaim": [
+   "attestation w",
+   "escrow w",
+   "payer_token w",
+   "mint",
+   "token"
+  ],
+  "Close": [
+   "payer s w",
+   "attestation w",
+   "escrow w",
+   "payer_token w",
+   "mint",
+   "token"
+  ],
+  "Flag": [
+   "payer s w",
+   "attestation w",
+   "flag w",
+   "source_sentry",
+   "request",
+   "results",
+   "escrow w",
+   "mint",
+   "token",
+   "system",
+   "requester_token... w"
+  ],
+  "Sweep": [
+   "caller s",
+   "attestation w",
+   "osv_sentry",
+   "request"
+  ],
+  "Reuse": [
+   "attestation w",
+   "artifact"
+  ]
+ },
+ "fields": {
+  "Create": [
+   [
+    "subject",
+    "32"
+   ],
+   [
+    "quorum",
+    "u8"
+   ],
+   [
+    "accept",
+    "accept"
+   ],
+   [
+    "bounty",
+    "u64"
+   ],
+   [
+    "deadline_slots",
+    "u64"
+   ],
+   [
+    "n_entries",
+    "u16"
+   ],
+   [
+    "heap_len",
+    "u32"
+   ],
+   [
+    "others",
+    "u16"
+   ],
+   [
+    "lockfile_sha256",
+    "32"
+   ],
+   [
+    "flag_bounty",
+    "u64"
+   ],
+   [
+    "watch_pool",
+    "u64"
+   ],
+   [
+    "watch_slots",
+    "u64"
+   ],
+   [
+    "osv_sentry",
+    "32"
+   ],
+   [
+    "root_len",
+    "u8"
+   ],
+   [
+    "root",
+    "bytes"
+   ]
+  ],
+  "Post": [
+   [
+    "n",
+    "u8"
+   ],
+   [
+    "items",
+    {
+     "each": "n",
+     "fields": [
+      [
+       "crate_len",
+       "u8"
+      ],
+      [
+       "crate",
+       "bytes"
+      ],
+      [
+       "version_len",
+       "u8"
+      ],
+      [
+       "version",
+       "bytes"
+      ],
+      [
+       "checksum",
+       "32"
+      ]
+     ]
+    }
+   ]
+  ],
+  "Fill": [
+   [
+    "index",
+    "u16"
+   ],
+   [
+    "at",
+    "at"
+   ]
+  ],
+  "Seal": [],
+  "Reclaim": [],
+  "Close": [],
+  "Flag": [
+   [
+    "index",
+    "u16"
+   ],
+   [
+    "kind",
+    "u8"
+   ]
+  ],
+  "Sweep": [
+   [
+    "first",
+    "u16"
+   ],
+   [
+    "n",
+    "u16"
+   ]
+  ],
+  "Reuse": [
+   [
+    "index",
+    "u16"
+   ],
+   [
+    "which",
+    "u8"
+   ]
+  ]
+ },
+ "kinds": {
+  "Flag": {
+   "1": {
+    "name": "YANKED",
+    "fields": [
+     [
+      "at",
+      "at"
+     ]
+    ]
+   },
+   "2": {
+    "name": "ADVISORY",
+    "fields": [
+     [
+      "first",
+      "u16"
+     ],
+     [
+      "n",
+      "u16"
+     ]
+    ]
+   }
+  }
+ }
+}

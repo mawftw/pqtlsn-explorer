@@ -83,7 +83,7 @@ mod tests {
             assert_eq!(deployment(d["program"].as_str().unwrap()).unwrap().unwrap().0, *name);
         }
         let files: std::collections::HashSet<_> = all.values().filter_map(|d| d["index"].as_str()).collect();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 3);
         assert_eq!(deployment("11111111111111111111111111111111").unwrap(), None);
     }
 

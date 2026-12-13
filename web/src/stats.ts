@@ -19,6 +19,8 @@ interface Stats {
   // Only where `stats` was given the registry sentry's index.
   sentry?: Row[];
   unindexed?: Row[];
+  // Only where `stats` was given the lockfile attestation's index.
+  lockfile?: Row[];
 }
 
 const CLUSTER = "devnet";
@@ -296,6 +298,7 @@ function draw(s: Stats) {
   bars($("per-day"), s.per_day.map((r) => ({ label: String(r.day), value: num(r.requests), text: fmt(num(r.requests)) })));
 
   drawSentry(s);
+  drawLockfile(s);
 }
 
 /** The registry sentry's instructions, newest first, and the programs deployed beside it that nothing has called. */
@@ -333,6 +336,54 @@ function drawSentry(s: Stats) {
   );
   $("unindexed").replaceChildren(
     ...(s.unindexed ?? []).map((p) => el("li", {}, `${String(p.name)} `, addr(p.program), ": no action since deploy (", txLink(p.deploy_tx, "deployed"), ")")),
+  );
+}
+
+/** The lockfile attestation's instructions, newest first. Crate names and versions come from instruction data, which anyone
+ * can write: they reach the page as text only. */
+function drawLockfile(s: Stats) {
+  const about = s.summary.lockfile as unknown as Row | undefined;
+  const rows = s.lockfile ?? [];
+  $("lockfile-part").hidden = !about || rows.length === 0;
+  if (!about || rows.length === 0) return;
+  $("lockfile-program").replaceChildren(addr(about.program));
+  const left = num(about.pending);
+  $("lockfile-meta").textContent = `${fmt(num(about.instructions))} instructions in ${fmt(num(about.transactions))} transactions, chain read ${when(about.last_read)} UTC${left > 0 ? `, ${fmt(left)} not read yet` : ""}`;
+  const muted = (t: string) => el("span", { class: "muted" }, t);
+  const entries = (first: Row[string], n: Row[string]) => (num(n) === 1 ? `entry ${num(first)}` : `entries ${num(first)} to ${num(first) + num(n) - 1}`);
+  // What the instruction names beside its accounts, by action.
+  const what = (r: Row): (Node | string)[] => {
+    switch (r.action) {
+      case "Create":
+        return r.subject == null ? [] : ["attests ", addr(r.subject), ` (package ${String(r.root)}, ${fmt(num(r.count))} entries)`];
+      case "Post":
+        return r.count == null ? [] : [`${fmt(num(r.count))} entries`, el("small", { class: "reason" }, String(r.crates))];
+      case "Flag":
+        return r.kind == null ? [] : [`${String(r.kind)} entry ${num(r.entry)}`, ...(r.first == null ? [] : [el("small", { class: "reason" }, `from a reading of ${entries(r.first, r.count)}`)])];
+      case "Sweep":
+        return r.first == null ? [] : [entries(r.first, r.count)];
+      default:
+        return r.entry == null ? [] : [`entry ${num(r.entry)}`];
+    }
+  };
+  $("lockfile").replaceChildren(
+    ...rows.slice().reverse().map((r) => {
+      const failed = num(r.ok) ? [] : [el("small", { class: "reason" }, "failed")];
+      const detail = what(r);
+      return el(
+        "tr",
+        {},
+        el("td", { class: "mono" }, when(r.time)),
+        el("td", {}, String(r.action), ...failed),
+        el("td", {}, r.signer == null ? muted("—") : addr(r.signer)),
+        el("td", {}, addr(r.attestation)),
+        el("td", {}, ...(detail.length ? detail : [muted("—")])),
+        el("td", { class: "num" }, r.at_n == null ? muted("—") : `${fmt(num(r.at_index) + 1)} of ${fmt(num(r.at_n))}`),
+        el("td", {}, r.request == null ? muted("—") : addr(r.request)),
+        el("td", {}, r.request == null ? muted("—") : r.outcome == null ? muted("not in this index") : outcome({ outcome: r.outcome })),
+        el("td", { class: "txs" }, txLink(r.signature, "transaction"), ...(r.request_created ? [" ", txLink(r.request_created, "request created")] : [])),
+      );
+    }),
   );
 }
 
