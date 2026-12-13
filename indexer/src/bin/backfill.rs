@@ -152,7 +152,7 @@ fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &
         log_cut: r.log_cut,
         position: r.position,
     };
-    db::add_tx(db, &t, &r.ixs, &r.tokens, &r.unreleased, &r.requests)?;
+    db::add_tx(db, &t, &r.ixs, &r.tokens, &r.sol, &r.unreleased, &r.requests)?;
     for ix in &r.ixs {
         let subject = ix.accounts.get("request").or_else(|| ix.accounts.get("seat")).and_then(Value::as_str).unwrap_or("");
         let failed = if r.ok { "" } else { "  (failed)" };

@@ -11,6 +11,7 @@ interface Stats {
   seat_days: Row[];
   fees: Row[];
   provers: Row[];
+  pool: Row[];
   costs: Row[];
   steps: Row[];
 }
@@ -73,6 +74,27 @@ function ending(outcome: string): { label: string; tone: string } {
   return { label, tone: label === "fulfilled" || label === "sealed" ? "good" : label === "faulted" ? "bad" : "warn" };
 }
 
+/** A request's outcome as a badge, with the reason beside it. */
+function outcome(r: Row): DocumentFragment {
+  const { label, tone } = ending(String(r.outcome));
+  const out = document.createDocumentFragment();
+  out.append(el("span", { class: `badge ${tone ? `o-${tone}` : "muted"}`, title: String(r.outcome) }, label), ...(r.reason ? [el("small", { class: "reason" }, String(r.reason))] : []));
+  return out;
+}
+
+/** A Unix time as month, day, hour and minute (UTC). */
+const when = (t: Row[string] | undefined) => (t == null ? "?" : new Date(num(t) * 1000).toISOString().slice(5, 16).replace("T", " "));
+
+/** Base units of the program's mint as tokens. */
+function tokens(amount: Row[string] | undefined, decimals: Row[string] | undefined): string {
+  const n = num(amount) / 10 ** num(decimals ?? 6);
+  // So small an amount is not nothing.
+  return fmt(n, n > 0 && n < 0.01 ? 6 : 2);
+}
+
+/** A length of time in its largest fitting unit. */
+const span = (s: number) => (s < 120 ? `${s} s` : s < 7200 ? `${fmt(s / 60)} min` : s < 172800 ? `${fmt(s / 3600)} h` : `${fmt(s / 86400)} days`);
+
 /** The steps that only an attested seat takes (one in a machine whose state Intel's hardware attests to), in plain words. */
 const STEP_NOTE: Record<string, string> = {
   POST_TDX_CA: "attested seat: keeps the key of an Intel certificate on the chain",
@@ -119,16 +141,14 @@ function draw(s: Stats) {
 
   $("requests").replaceChildren(
     ...s.requests.map((r) => {
-      const { label, tone } = ending(String(r.outcome));
-      const created = r.created == null ? "?" : new Date(num(r.created) * 1000).toISOString().slice(5, 16).replace("T", " ");
-      const fee = r.seat_fee == null ? "—" : fmt(num(r.seat_fee) / 10 ** num(r.decimals ?? 6), 2);
+      const fee = r.seat_fee == null ? "—" : tokens(r.seat_fee, r.decimals);
       return el(
         "tr",
         {},
-        el("td", { class: "mono" }, created),
+        el("td", { class: "mono" }, when(r.created)),
         el("td", {}, addr(r.request)),
         r.url == null ? el("td", { class: "muted" }, "older layout") : el("td", { class: "url", title: String(r.url) }, String(r.url).replace(/^https:\/\//, "")),
-        el("td", {}, el("span", { class: `badge ${tone ? `o-${tone}` : "muted"}`, title: String(r.outcome) }, label), ...(r.reason ? [el("small", { class: "reason" }, String(r.reason))] : [])),
+        el("td", {}, outcome(r)),
         el("td", { class: "num value" }, fee),
         el("td", { class: "txs" }, txLink(r.create_signature, "created"), " ", ...(r.end_signature ? [txLink(r.end_signature, "concluded"), " "] : []), txLink(r.settle_signature, "settled")),
       );
@@ -196,6 +216,26 @@ function draw(s: Stats) {
     ),
   );
 
+  $("pool").replaceChildren(
+    ...s.pool.map((r) =>
+      el(
+        "tr",
+        {},
+        el("td", { class: "mono" }, when(r.created)),
+        el("td", {}, addr(r.request)),
+        el("td", {}, addr(r.prover)),
+        el("td", {}, outcome(r)),
+        el("td", { class: "num value" }, r.offered == null ? "—" : tokens(r.offered, r.decimals)),
+        el("td", { class: "num value" }, r.paid != null ? tokens(r.paid, r.decimals) : num(r.settled) ? "not known" : "not settled"),
+        el("td", { class: "num value" }, r.bond == null ? "not known" : num(r.bond) > 0 ? tokens(r.bond, r.decimals) : "—"),
+        el("td", { class: "num" }, fmt(num(r.transactions), 1)),
+        el("td", { class: "num value" }, fmt(num(r.fee_lamports) / 1e9, 6)),
+        el("td", { class: "num value" }, r.locked_lamports == null ? "—" : fmt(num(r.locked_lamports) / 1e9, 6)),
+        el("td", { class: "num" }, num(r.locked_now) ? "still held" : r.locked_seconds == null ? "—" : span(num(r.locked_seconds))),
+      ),
+    ),
+  );
+
   $("provers").replaceChildren(
     ...s.provers.map((r) =>
       el(
@@ -205,7 +245,8 @@ function draw(s: Stats) {
         el("td", { class: "num" }, fmt(num(r.requests))),
         el("td", { class: "num" }, fmt(num(r.self))),
         el("td", { class: "num" }, fmt(num(r.released))),
-        el("td", { class: "num value" }, fmt(num(r.fee_offered) / 10 ** num(r.decimals), 2)),
+        el("td", { class: "num value" }, tokens(r.fee_offered, r.decimals)),
+        el("td", { class: "num value" }, tokens(r.fee_paid, r.decimals), ...(num(r.fee_unknown) > 0 ? [el("small", { class: "reason" }, `${fmt(num(r.fee_unknown))} not known`)] : [])),
         el("td", { class: "num" }, fmt(num(r.transactions), 1)),
         el("td", { class: "num value" }, fmt(num(r.fee_lamports) / 1e9, 6)),
         el("td", { class: "num value" }, fmt(num(r.net_lamports) / 1e9, 6)),
@@ -222,7 +263,7 @@ function draw(s: Stats) {
         "tr",
         {},
         el("td", {}, String(r.role)),
-        el("td", { class: "num value" }, fmt(num(r.amount) / 10 ** num(r.decimals), 2)),
+        el("td", { class: "num value" }, tokens(r.amount, r.decimals)),
         el("td", { class: "num" }, fmt(num(r.settlements))),
         el("td", {}, addr(r.mint)),
       ),

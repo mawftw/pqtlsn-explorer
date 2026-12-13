@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS token_change (
     delta     INTEGER NOT NULL,
     PRIMARY KEY (tx, account)
 ) WITHOUT ROWID;
+-- Every account whose SOL the transaction changed (lamports): rent goes back to the one who put it down, whoever pays for
+-- the transaction that returns it.
+CREATE TABLE IF NOT EXISTS sol_change (
+    tx        INTEGER NOT NULL REFERENCES tx(id),
+    account   TEXT NOT NULL,
+    delta     INTEGER NOT NULL,
+    PRIMARY KEY (tx, account)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS change (
     program TEXT NOT NULL,
     address TEXT NOT NULL,
@@ -212,13 +220,18 @@ pub struct TokenChange {
     pub delta: i64,
 }
 
-/// One transaction with its program instructions and token balance changes, all or nothing.
-pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], unreleased: &[Unreleased], requests: &[RequestEvent]) -> Res<()> {
+pub struct SolChange {
+    pub account: String,
+    pub delta: i64,
+}
+
+/// One transaction with its program instructions and balance changes, all or nothing.
+pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], sol: &[SolChange], unreleased: &[Unreleased], requests: &[RequestEvent]) -> Res<()> {
     let s = db.transaction().map_err(|e| e.to_string())?;
     // One read again takes the place of what was kept of it.
     let id: Option<i64> = s.query_row("SELECT id FROM tx WHERE signature = ?1", [t.signature], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
     if let Some(id) = id {
-        for sql in ["DELETE FROM ix WHERE tx = ?1", "DELETE FROM token_change WHERE tx = ?1", "DELETE FROM unreleased WHERE tx = ?1", "DELETE FROM request_event WHERE tx = ?1", "DELETE FROM tx WHERE id = ?1"] {
+        for sql in ["DELETE FROM ix WHERE tx = ?1", "DELETE FROM token_change WHERE tx = ?1", "DELETE FROM sol_change WHERE tx = ?1", "DELETE FROM unreleased WHERE tx = ?1", "DELETE FROM request_event WHERE tx = ?1", "DELETE FROM tx WHERE id = ?1"] {
             s.execute(sql, [id]).map_err(|e| e.to_string())?;
         }
     }
@@ -245,6 +258,9 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], u
         )
         .map_err(|e| e.to_string())?;
     }
+    for c in sol {
+        s.execute("INSERT INTO sol_change (tx, account, delta) VALUES (?1, ?2, ?3)", params![id, c.account, c.delta]).map_err(|e| e.to_string())?;
+    }
     for e in unreleased {
         s.execute("INSERT OR IGNORE INTO unreleased (tx, request, seat) VALUES (?1, ?2, ?3)", params![id, e.request, e.seat]).map_err(|e| e.to_string())?;
     }
@@ -259,7 +275,7 @@ pub fn add_tx(db: &mut Connection, t: &Tx, ixs: &[Ix], tokens: &[TokenChange], u
 }
 
 /// What the index holds of each transaction, counted up when that grows.
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 
 /// The signatures an older version of this index kept, to read again: a run that stops midway goes on from there.
 pub fn to_reread(db: &Connection) -> Res<Vec<String>> {
@@ -314,23 +330,26 @@ mod tests {
         let mut db = open(path).unwrap();
         let ix = |units| Ix { name: "SETTLE".into(), tag: 12, accounts: serde_json::Map::new(), fields: None, units };
         let moved = || [TokenChange { account: "T".into(), mint: "M".into(), decimals: 6, delta: 1 }];
+        let rent = || [SolChange { account: "A".into(), delta: -5000 }];
         let missed = || [Unreleased { request: "R".into(), seat: "S".into() }];
         let event = || [RequestEvent { pos: 0, settled: true, state: 4, code: 0, request: "R".into(), seat: None, submitter: None, value: vec![0xff] }];
         for sig in ["S1", "S2"] {
-            add_tx(&mut db, &tx(sig, None), &[ix(None), ix(None)], &moved(), &missed(), &event()).unwrap();
+            add_tx(&mut db, &tx(sig, None), &[ix(None), ix(None)], &moved(), &rent(), &missed(), &event()).unwrap();
         }
-        db.execute_batch("ALTER TABLE tx DROP COLUMN version; DROP TABLE request_event; UPDATE tx SET position = 5 WHERE signature = 'S1';
+        db.execute_batch("ALTER TABLE tx DROP COLUMN version; DROP TABLE request_event; DROP TABLE sol_change; UPDATE tx SET position = 5 WHERE signature = 'S1';
              ALTER TABLE tx DROP COLUMN log_cut; ALTER TABLE ix DROP COLUMN units; ALTER TABLE ix DROP COLUMN fields").unwrap();
         drop(db);
         let mut db = open(path).unwrap();
+        // The version just before this one is an older one too.
+        db.execute("UPDATE tx SET version = ?1 WHERE signature = 'S2'", [4]).unwrap();
         assert_eq!(to_reread(&db).unwrap(), ["S1", "S2"]);
-        add_tx(&mut db, &tx("S1", Some(7)), &[ix(Some(9))], &moved(), &missed(), &event()).unwrap();
+        add_tx(&mut db, &tx("S1", Some(7)), &[ix(Some(9))], &moved(), &rent(), &missed(), &event()).unwrap();
         // A run that stopped here goes on with the other.
         assert_eq!(to_reread(&db).unwrap(), ["S2"]);
-        add_tx(&mut db, &tx("S2", Some(8)), &[ix(Some(9))], &moved(), &[], &[]).unwrap();
+        add_tx(&mut db, &tx("S2", Some(8)), &[ix(Some(9))], &moved(), &rent(), &[], &[]).unwrap();
         assert!(to_reread(&db).unwrap().is_empty());
         let count = |table: &str| db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!(["tx", "ix", "token_change", "unreleased", "request_event"].map(count), [2, 2, 2, 1, 1]);
+        assert_eq!(["tx", "ix", "token_change", "sol_change", "unreleased", "request_event"].map(count), [2, 2, 2, 2, 1, 1]);
         assert_eq!(count("tx WHERE id = 1 AND signature = 'S1' AND position = 7"), 1);
         drop(db);
         for end in ["", "-wal", "-shm"] {
@@ -346,7 +365,7 @@ mod tests {
         add_pending(&db, "S2").unwrap();
         add_pending(&db, "S1").unwrap();
         assert_eq!(pending(&db).unwrap(), ["S1", "S2"]);
-        add_tx(&mut db, &tx("S1", Some(0)), &[], &[], &[], &[]).unwrap();
+        add_tx(&mut db, &tx("S1", Some(0)), &[], &[], &[], &[], &[]).unwrap();
         assert_eq!(pending(&db).unwrap(), ["S2"]);
         assert!(has_tx(&db, "S1").unwrap());
     }

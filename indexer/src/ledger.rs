@@ -1,7 +1,7 @@
 //! Reading one transaction from the ledger (an RPC `getTransaction` result, JSON encoding): who paid
 //! what, the program's instructions with their accounts named, and the token balance changes.
 
-use crate::db::{Ix, RequestEvent, Unreleased, TokenChange};
+use crate::db::{Ix, RequestEvent, SolChange, Unreleased, TokenChange};
 use base64::Engine;
 use pqtlsn_sol_wire::{account::{event, request::{EXPIRED, EXPIRED_UNRELEASED_BY_SEAT, MODE_POOL}}, ix as wire};
 use serde_json::{json, Value};
@@ -23,6 +23,7 @@ pub struct Read {
     pub payer_delta: i64,
     pub ixs: Vec<Ix>,
     pub tokens: Vec<TokenChange>,
+    pub sol: Vec<SolChange>,
     /// The program's own record of a seat that did not release (its `pqtlsn/unreleased` event).
     pub unreleased: Vec<Unreleased>,
     /// The program's own record of how requests concluded and settled (its `pqtlsn/request` events).
@@ -67,6 +68,7 @@ pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
         payer_delta: meta["postBalances"][0].as_i64().zip(meta["preBalances"][0].as_i64()).map_or(0, |(post, pre)| post - pre),
         ixs,
         tokens: token_changes(tx, &keys),
+        sol: sol_changes(tx, &keys),
         unreleased,
         requests,
         // The validator's own line; a program's lines always start with `Program `.
@@ -207,6 +209,13 @@ fn token_changes(tx: &Value, keys: &[&str]) -> Vec<TokenChange> {
     out
 }
 
+/// Every account whose SOL the transaction changed, by how much (lamports).
+fn sol_changes(tx: &Value, keys: &[&str]) -> Vec<SolChange> {
+    let balance = |k: &str, i: usize| tx["meta"][k][i].as_i64();
+    let change = |(i, account): (usize, &&str)| Some(SolChange { account: account.to_string(), delta: balance("postBalances", i)? - balance("preBalances", i)? });
+    keys.iter().enumerate().filter_map(change).filter(|c| c.delta != 0).collect()
+}
+
 /// The program's instructions in a transaction, top-level and inner (a CPI from another program),
 /// in order, each with its accounts named by the wire crate's list for its tag.
 fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Value) -> Vec<Ix> {
@@ -263,6 +272,8 @@ fn create_request_fields(terms: Option<wire::CreateRequest>) -> Value {
             "mode": crate::mode_name(c.mode),
             "prover_fee": c.prover_fee,
             "seat_fee": c.seat_fee,
+            "prover_pay": c.prover_pay,
+            "check": c.check,
             "deadline_slot": c.deadline_slot,
         }),
         None => json!({}),
@@ -299,6 +310,7 @@ mod tests {
         let escrow = ix.accounts["escrow"].as_str().unwrap();
         assert!(r.tokens.iter().any(|c| c.account == escrow && c.delta < 0));
         assert!(r.fee > 0 && r.compute_units.unwrap() > 0);
+        assert_eq!(r.sol.iter().find(|c| c.account == r.payer).unwrap().delta, r.payer_delta);
         // Released: no such event.
         assert!(r.unreleased.is_empty());
     }
@@ -324,6 +336,8 @@ mod tests {
         for tx in &reopened() {
             assert!(whole(tx));
             let r = read(tx, PROGRAM, &layouts);
+            // SOL only moves, so every account's change is here: together they come to the fee.
+            assert_eq!(r.sol.iter().map(|c| c.delta).sum::<i64>(), -i64::try_from(r.fee).unwrap());
             ends.extend(r.requests.iter().map(|e| (r.ixs[e.pos].name.clone(), e.settled, r.ixs[e.pos].accounts["request"] == json!(e.request))));
         }
         assert_eq!(ends, [("OPEN".to_string(), false, true), ("SETTLE".to_string(), true, true)]);

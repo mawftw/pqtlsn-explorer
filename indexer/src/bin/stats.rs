@@ -6,7 +6,7 @@
 //! Reads only the index (`backfill` and `watch` fill it); asks no RPC node. With `--json`, prints
 //! the same numbers as one JSON object (what the stats page reads) instead of text.
 
-use pqtlsn_explorer_indexer::{db, ledger::LAYOUTS, rpc::Res};
+use pqtlsn_explorer_indexer::{db, ledger::LAYOUTS, prover_pay, rpc::Res};
 use pqtlsn_sol_wire::account::request as rq;
 use rusqlite::{params, types::ValueRef, Connection};
 use serde_json::{json, Map, Value};
@@ -87,12 +87,12 @@ attempt AS (
 -- How it ended, as the program logged it (`pqtlsn/request`): at its conclusion, and again when it settled. The state
 -- is the same in both; where a node cut the settlement's log, the conclusion's still tells.
 ended AS (
-    SELECT request, outcome, reason, tx AS end_tx FROM (
+    SELECT request, outcome, reason, state AS end_state, code AS end_code, tx AS end_tx FROM (
         SELECT s.request, s.tx, e.state, e.code, ROW_NUMBER() OVER (PARTITION BY s.request ORDER BY s.n DESC) AS last
         FROM steps s JOIN request_event e ON e.tx = s.tx AND e.pos = s.pos AND e.request = s.address)
     JOIN words USING (state, code) WHERE last = 1
 )
-SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat, COALESCE(committed, 0) AS committed, reason, end_tx,
+SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat, COALESCE(committed, 0) AS committed, reason, end_state, end_code, end_tx,
        CASE WHEN outcome IS NOT NULL THEN outcome
             WHEN NOT settled THEN 'not settled yet'
             -- A node keeps a transaction's log only up to a length, and anyone may settle beside noisy instructions.
@@ -204,8 +204,76 @@ FROM step i WHERE i.ok AND i.name = 'CREATE_REQUEST' GROUP BY 1
 /// Each transaction of a request, once, and the request's even share of it: one transaction may serve several
 /// requests, and its cost is paid once.
 const PART: &str = "
-SELECT s.request, t.id, t.payer, 1.0 / COUNT(*) OVER (PARTITION BY t.id) AS share, t.fee, t.payer_delta, t.compute_units
+SELECT s.request, t.id, t.payer, 1.0 / COUNT(*) OVER (PARTITION BY t.id) AS share, t.fee, t.compute_units
 FROM (SELECT DISTINCT request, tx FROM step WHERE request IN (SELECT request FROM req)) s JOIN tx t ON t.id = s.tx
+";
+
+/// The SOL that went into and out of a request's accounts, and whose it was. The program returns an account's SOL to one
+/// party whoever closes it: a response buffer's to its prover, a template's, the request's and its escrow's to the key
+/// that paid for the creation. Whoever put it there is the key whose balance it left: that party, or the transaction's payer.
+/// Closing is the only way out and takes all of it, so each time an account loses SOL one of its lives ends (`life`).
+const LOCKED: &str = "
+WITH own AS (
+    SELECT DISTINCT s.request, s.tx, a.value AS account,
+           json_extract(s.accounts, CASE WHEN name IN ('CREATE_REQUEST', 'CLOSE_REQUEST') THEN '$.payer' ELSE '$.submitter' END) AS party
+    FROM step s, json_each(s.accounts) a
+    WHERE s.ok AND ((name IN ('WRITE', 'COMMIT', 'CLOSE_BUFFER') AND a.key = 'buffer')
+                 OR (name = 'CREATE_REQUEST' AND a.key IN ('request', 'escrow', 'results'))
+                 -- Its last accounts, a template's and a results', have no names in the wire crate's list.
+                 OR (name = 'CLOSE_REQUEST' AND (a.key IN ('request', 'escrow') OR a.key LIKE 'account!_%' ESCAPE '!')))
+    UNION
+    -- A batch's results account may be funded with its template's upload, before the creation that names it.
+    SELECT s.request, w.tx, json_extract(s.accounts, '$.results'), json_extract(s.accounts, '$.payer')
+    FROM step s JOIN step w ON w.request = s.request AND w.ok AND w.name = 'WRITE'
+    WHERE s.ok AND s.name = 'CREATE_REQUEST' AND json_extract(s.accounts, '$.results') IS NOT NULL)
+SELECT own.request, own.account, own.tx, t.slot, t.position, t.block_time, c.delta AS moved,
+       COALESCE(SUM(c.delta < 0) OVER (PARTITION BY own.request, own.account ORDER BY t.slot, t.position, t.id
+                                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS life,
+       CASE WHEN c.delta < 0 OR party = t.payer OR EXISTS (SELECT 1 FROM sol_change p WHERE p.tx = own.tx AND p.account = party AND p.delta < 0)
+            THEN party ELSE t.payer END AS who
+FROM own JOIN sol_change c ON c.tx = own.tx AND c.account = own.account JOIN tx t ON t.id = own.tx
+WHERE party IS NOT NULL
+";
+
+/// What each party spent on a request: the fees of the transactions it paid for, and what it put into each life of the
+/// request's accounts and has not got back. SOL sent to one of them from outside comes back as a gift, not as a saving.
+const FLOW: &str = "
+SELECT request, payer AS who, share AS txs, fee * share AS fee, -fee * share AS net, compute_units * share AS cu FROM part
+UNION ALL
+SELECT request, who, 0, 0, -SUM(moved), 0 FROM locked GROUP BY request, who, account, life HAVING SUM(moved) > 0
+";
+
+/// Each request a prover answered for someone else: what it was offered and paid, and what that took of it on the chain.
+/// `paid` and `bond` are PAY's; an attempt that was opened again, or settled unreleased, is paid nothing. `paid` is NULL until the request settled,
+/// and where the node cut the log that says how it ended. `locked` is the most SOL the prover had in its response buffer (one
+/// address for a request and a prover), `locked_seconds` how long it had any there, NULL while it still does (`locked_now`) or where a time is missing.
+const POOL: &str = "
+WITH put AS (SELECT l.*, SUM(moved) OVER (PARTITION BY request, who, life ORDER BY slot, position, tx) AS held,
+                    LEAD(block_time) OVER (PARTITION BY request, who, life ORDER BY slot, position, tx) AS next
+             FROM locked l WHERE (request, who, account) IN
+                 (SELECT request, json_extract(accounts, '$.submitter'), json_extract(accounts, '$.buffer') FROM step WHERE ok AND name = 'COMMIT')),
+lives AS (SELECT request, who, MAX(held) AS most, SUM(moved) > 0 AS now, COUNT(*) = COUNT(block_time) AS timed,
+                 SUM(CASE WHEN held > 0 THEN next - block_time ELSE 0 END) AS seconds
+          FROM put GROUP BY request, who, life HAVING MAX(held) > 0),
+rent AS (SELECT request, who, MAX(most) AS locked, MAX(now) AS now, CASE WHEN MIN(timed) AND NOT MAX(now) THEN SUM(seconds) END AS seconds
+         FROM lives GROUP BY 1, 2),
+spent AS (SELECT request, who, SUM(txs) AS txs, SUM(fee) AS fee FROM flow GROUP BY 1, 2)
+SELECT req.request AS id, req.address AS request, req.created, req.create_n, pr.who AS prover, req.settled,
+       CASE WHEN pr.last AND req.committed THEN req.outcome ELSE 'opened again: no release came in time' END AS outcome,
+       CASE WHEN pr.last AND req.committed THEN req.reason END AS reason,
+       json_extract(req.fields, '$.prover_fee') AS offered,
+       CASE WHEN NOT (pr.last AND req.committed) THEN 0 WHEN req.settled THEN COALESCE(pay.paid, CASE WHEN NOT req.released THEN 0 END) END AS paid, pay.bond,
+       (SELECT decimals FROM token_change c WHERE c.mint = req.mint LIMIT 1) AS decimals,
+       COALESCE(spent.txs, 0) AS transactions, COALESCE(spent.fee, 0) AS fee_lamports,
+       rent.locked AS locked_lamports, rent.seconds AS locked_seconds, rent.now AS locked_now
+FROM prover_of pr JOIN req USING (request) JOIN requester_of rq USING (request) LEFT JOIN pay USING (request)
+LEFT JOIN spent USING (request, who) LEFT JOIN rent USING (request, who)
+WHERE pr.who <> rq.who
+";
+
+const POOL_LIST: &str = "
+SELECT request, created, prover, outcome, reason, settled, offered, paid, bond, decimals, transactions, fee_lamports, locked_lamports, locked_seconds, locked_now
+FROM pool ORDER BY created IS NULL, created DESC, create_n DESC, prover LIMIT 200
 ";
 
 /// Of the attempts each seat answered for, how many it released.
@@ -240,7 +308,7 @@ GROUP BY 1, 2 ORDER BY 1, 2
 /// own prover) cannot be split, and is left out. A request nothing was committed to pays its requester alone, whatever
 /// accounts the settlement names beside it. What the escrow still held of a prover's bond is what its COMMITs put
 /// in, less what a REOPEN gave back (a request is settled once, and a REOPEN returns the bond alone); the prover's payment
-/// is that bond first, and the rest is its fee. A faulted prover's bond is the requester's, and is in its refund.
+/// is that bond first, and the rest is its fee. A faulted prover is paid nothing: its bond is the requester's, and is in its refund.
 ///
 /// The ledger gives each account's change over a whole transaction. Where one transaction moves a request's escrow for
 /// two reasons (created and committed, reopened and settled, settled and created again), which is which is not
@@ -254,7 +322,7 @@ const FEES: &str = "
 WITH mixed AS (SELECT address, tx FROM step WHERE ok GROUP BY 1, 2
                HAVING SUM(name = 'CREATE_REQUEST') + SUM(name = 'SETTLE') + MAX(name IN ('COMMIT', 'REOPEN')) > 1),
 every AS (SELECT step.tx, step.request, accounts, json_extract(accounts, '$.escrow') AS escrow, json_extract(accounts, '$.mint') AS mint,
-                 json_extract(accounts, '$.prover_token') AS account, COALESCE(req.committed, 1) AS committed
+                 json_extract(accounts, '$.prover_token') AS account, COALESCE(req.committed, 1) AS committed, COALESCE(req.outcome LIKE 'faulted:%', 0) AS faulted
           FROM step LEFT JOIN req USING (request) WHERE ok AND name = 'SETTLE'),
 s AS (SELECT * FROM every WHERE tx NOT IN (
           SELECT e.tx FROM every e JOIN step m ON m.request = e.request AND m.ok AND m.name IN ('COMMIT', 'REOPEN', 'SETTLE')
@@ -264,9 +332,9 @@ moves AS (SELECT DISTINCT request, tx FROM step WHERE ok AND name IN ('COMMIT', 
 held AS (SELECT s.tx, s.account, SUM(c.delta) AS bond
          FROM s JOIN moves m ON m.request = s.request
          JOIN token_change c ON c.tx = m.tx AND c.account = s.escrow AND c.mint = s.mint
-         GROUP BY s.tx, s.account),
+         WHERE NOT s.faulted GROUP BY s.tx, s.account),
 r AS (SELECT tx, mint, role, account, COUNT(*) AS settlements FROM (
-          SELECT tx, mint, 'prover' AS role, account FROM s WHERE committed
+          SELECT tx, mint, 'prover' AS role, account FROM s WHERE committed AND NOT faulted
           UNION ALL SELECT tx, mint, 'seat owner', json_extract(accounts, '$.seat_owner_token') FROM s WHERE committed
           UNION ALL SELECT tx, mint, 'builder', json_extract(accounts, '$.builder_token') FROM s WHERE committed
           UNION ALL SELECT tx, mint, 'requester refund', json_extract(accounts, '$.requester_token') FROM s)
@@ -288,38 +356,35 @@ SELECT 'prover''s bond, returned', mint, decimals, SUM(settlements), SUM(bond) F
 ORDER BY 5 DESC
 ";
 
-/// Every transaction a request took, failed ones too (a failed transaction still pays its fee), by
-/// who paid for it: the prover (whoever committed the response), the requester (who owns the request,
-/// whoever paid for its creation), both (a request proved by its own requester), or someone else (anyone may open,
-/// settle or close). Rent a party put down and got back nets out of its SOL change.
-/// Per prover: its requests, those it asked itself, how many the seat released, the prover fee it was
-/// offered (CreateRequest's terms; none for its own requests), and per request what it paid in SOL
-/// (the request's transactions it paid for, failed ones too: fees, and its net change with rent).
-/// The fee is in the program's one mint (DREGG on devnet, which has no price): the two are not
-/// compared here. What it was paid is not shown: a self-proving requester's token account is both
-/// payer and payee, and a pool prover's bond comes back with its fee.
+/// Per prover: its requests, those it asked itself, how many the seat released; of those others asked, the fee it was
+/// offered (CreateRequest's terms) and what it was paid, as far as the ledger tells (`fee_unknown`: the settled requests
+/// where it does not); and per request what it spent in SOL (FLOW: fees, failed transactions' too, and its net change with
+/// rent). The fee is in the program's one mint (DREGG on devnet, which has no price): the two are not compared.
 const PROVERS: &str = "
-WITH spent AS (SELECT p.request, pr.who, SUM(share) AS txs, SUM(p.fee * share) AS fees, SUM(p.payer_delta * share) AS net, SUM(p.compute_units * share) AS cu
-               FROM part p JOIN prover_of pr USING (request) WHERE p.payer = pr.who GROUP BY 1, 2)
+WITH spent AS (SELECT request, who, SUM(txs) AS txs, SUM(fee) AS fees, SUM(net) AS net, SUM(cu) AS cu FROM flow GROUP BY 1, 2)
 SELECT pr.who AS prover, COUNT(*) AS requests, SUM(pr.who IS rq.who) AS self, SUM(req.released AND pr.last) AS released,
-       SUM(CASE WHEN pr.who IS NOT rq.who THEN COALESCE(json_extract(req.fields, '$.prover_fee'), 0) ELSE 0 END) AS fee_offered,
+       COALESCE(SUM(pool.offered), 0) AS fee_offered, COALESCE(SUM(pool.paid), 0) AS fee_paid,
+       SUM(pool.id IS NOT NULL AND pool.settled AND pool.paid IS NULL) AS fee_unknown,
        (SELECT MAX(decimals) FROM token_change c WHERE c.mint = MAX(req.mint)) AS decimals,
-       AVG(s.txs) AS transactions, AVG(s.fees) AS fee_lamports, AVG(s.net) AS net_lamports, AVG(s.cu) AS compute_units
+       AVG(COALESCE(s.txs, 0)) AS transactions, AVG(COALESCE(s.fees, 0)) AS fee_lamports, AVG(COALESCE(s.net, 0)) AS net_lamports, AVG(COALESCE(s.cu, 0)) AS compute_units
 FROM prover_of pr JOIN req USING (request) LEFT JOIN requester_of rq USING (request) LEFT JOIN spent s USING (request, who)
+LEFT JOIN pool ON pool.id = pr.request AND pool.prover = pr.who
 GROUP BY pr.who ORDER BY 2 DESC, 1
 ";
 
+/// What a request took, failed transactions too (a failed one still pays its fee), by party (FLOW): the prover
+/// (whoever committed the response), the requester (who owns the request, whoever paid for its creation), both (a request
+/// proved by its own requester), or someone else (anyone may open, settle or close).
 const COSTS: &str = "
--- Failed transactions count (they cost their payer), but only for a request that exists.
-WITH named AS (SELECT p.*, pr.who IS NOT NULL AS proved, rq.who AS asker
-               FROM part p LEFT JOIN prover_of pr ON pr.request = p.request AND pr.who = p.payer LEFT JOIN requester_of rq ON rq.request = p.request),
-per AS (SELECT p.request,
-               CASE WHEN p.proved AND p.payer = asker THEN 'requester proving itself'
-                    WHEN p.proved THEN 'prover'
-                    WHEN p.payer = asker THEN 'requester'
+WITH named AS (SELECT f.*, pr.who IS NOT NULL AS proved, rq.who AS asker
+               FROM flow f LEFT JOIN prover_of pr ON pr.request = f.request AND pr.who = f.who LEFT JOIN requester_of rq ON rq.request = f.request),
+per AS (SELECT request,
+               CASE WHEN proved AND who = asker THEN 'requester proving itself'
+                    WHEN proved THEN 'prover'
+                    WHEN who = asker THEN 'requester'
                     ELSE 'someone else' END AS role,
-               SUM(share) AS txs, SUM(p.fee * share) AS fees, SUM(p.payer_delta * share) AS net, SUM(p.compute_units * share) AS cu
-        FROM named p
+               SUM(txs) AS txs, SUM(fee) AS fees, SUM(net) AS net, SUM(cu) AS cu
+        FROM named
         GROUP BY 1, 2)
 SELECT role, COUNT(*) AS requests, AVG(txs) AS transactions, AVG(fees) AS fee_lamports,
        AVG(net) AS net_lamports, AVG(cu) AS compute_units
@@ -376,7 +441,8 @@ fn run() -> Res<()> {
             "owners" => println!("Seats by owner (the key that created them; one operator may hold several): seats, seats that answered a request, released of the attempts they answered"),
             "seat_days" => println!("Seats by day (last 30 days): released / unreleased"),
             "fees" => println!("Paid at settlement (token balance changes; an account with two roles in one settlement is left out)"),
-            "provers" => println!("Provers (the COMMIT's submitter): requests, asked itself, released, prover fee offered, and per request the SOL it paid"),
+            "provers" => println!("Provers (the COMMIT's submitter): requests, asked itself, released, prover fee offered and paid, and per request the SOL it spent"),
+            "pool" => println!("Answered for others (newest 200): fee offered and paid, bond, and what it took on the chain"),
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
             _ => println!("Compute units per step"),
         }
@@ -413,17 +479,32 @@ fn run() -> Res<()> {
                     println!("  {:<24} {units:>14.2}  in {:>3} settlements  (mint {})", text(&g("role")), int(&g("settlements")), text(&g("mint")));
                 }
                 "provers" => println!(
-                    "  {}  {:>3} requests ({} its own), {:>3} released, offered {:.2}, per request {:.1} tx, fees {:.6} SOL, net {:+.6} SOL, {:.0} CU",
+                    "  {}  {:>3} requests ({} its own), {:>3} released, offered {:.2}, paid {:.2}, per request {:.1} tx, fees {:.6} SOL, net {:+.6} SOL, {:.0} CU",
                     text(&g("prover")),
                     int(&g("requests")),
                     int(&g("self")),
                     int(&g("released")),
                     num(&g("fee_offered")) / 10f64.powf(num(&g("decimals"))),
+                    num(&g("fee_paid")) / 10f64.powf(num(&g("decimals"))),
                     num(&g("transactions")),
                     num(&g("fee_lamports")) / 1e9,
                     num(&g("net_lamports")) / 1e9,
                     num(&g("compute_units"))
                 ),
+                "pool" => {
+                    let tokens = |k: &str| g(k).as_f64().map_or_else(|| "not known".into(), |n| format!("{:.2}", n / 10f64.powf(num(&g("decimals")))));
+                    println!(
+                        "  {}  by {}: offered {}, paid {}, bond {}, {:.1} tx, fees {:.6} SOL, held {:.6} SOL",
+                        text(&g("request")),
+                        text(&g("prover")),
+                        tokens("offered"),
+                        tokens("paid"),
+                        tokens("bond"),
+                        num(&g("transactions")),
+                        num(&g("fee_lamports")) / 1e9,
+                        num(&g("locked_lamports")) / 1e9
+                    );
+                }
                 "costs" => println!(
                     "  {:<25} in {:>3} requests: {:>4.1} transactions, fees {:.6} SOL, net SOL change {:+.6} (rent included), {:>7.0} compute units",
                     text(&g("role")),
@@ -454,16 +535,34 @@ fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)
     }
     // Tables, not views: each is read many times, and a reading would work it out again. In this order: a later one reads
     // the earlier ones.
-    for (name, sql) in [("step", STEP), ("req", REQUESTS), ("answers", ANSWERS), ("owners", OWNER_OF), ("prover_of", PROVER_OF), ("requester_of", REQUESTER_OF), ("part", PART)] {
-        let index = if matches!(name, "answers" | "owners") { "seat" } else { "request" };
+    for (name, sql) in [("step", STEP), ("req", REQUESTS), ("answers", ANSWERS), ("owners", OWNER_OF), ("prover_of", PROVER_OF), ("requester_of", REQUESTER_OF), ("part", PART), ("locked", LOCKED), ("flow", FLOW), ("pool", POOL)] {
+        let index = match name { "answers" | "owners" => "seat", "pool" => "id", _ => "request" };
         db.execute_batch(&format!("DROP TABLE IF EXISTS temp.{name}; CREATE TEMP TABLE {name} AS {sql}; CREATE INDEX temp.{name}_by ON {name}({index});")).map_err(|e| format!("{name}: {e}"))?;
+        if name == "req" {
+            pay(db)?;
+        }
     }
     let summary = rows(db, SUMMARY)?.into_iter().next().unwrap_or_default();
     let mut sections = Vec::new();
-    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("owners", OWNERS), ("seat_days", SEAT_DAYS), ("fees", FEES), ("provers", PROVERS), ("costs", COSTS), ("steps", STEPS)] {
+    for (name, sql) in [("per_day", PER_DAY), ("outcomes", OUTCOMES), ("requests", REQUEST_LIST), ("seats", SEATS), ("owners", OWNERS), ("seat_days", SEAT_DAYS), ("fees", FEES), ("provers", PROVERS), ("pool", POOL_LIST), ("costs", COSTS), ("steps", STEPS)] {
         sections.push((name, rows(db, sql)?));
     }
     Ok((summary, sections))
+}
+
+/// PAY: what each pool request's end pays its prover, and the bond it took, by upstream's own rule (`prover_pay`).
+fn pay(db: &Connection) -> Res<()> {
+    db.execute_batch("DROP TABLE IF EXISTS temp.pay; CREATE TEMP TABLE pay (request PRIMARY KEY, paid, bond)").map_err(|e| e.to_string())?;
+    let mut q = db.prepare("SELECT request, fields, end_state, end_code FROM req WHERE fields IS NOT NULL").map_err(|e| e.to_string())?;
+    let ends = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(|e| e.to_string())?;
+    for end in ends {
+        let (request, fields, state, code): (String, String, Option<u8>, Option<u32>) = end.map_err(|e| e.to_string())?;
+        let terms: Value = serde_json::from_str(&fields).map_err(|e| e.to_string())?;
+        let Some((paid, bond)) = prover_pay(&terms, state.unwrap_or(rq::OPEN), code.unwrap_or(0)) else { continue };
+        let paid = state.is_some().then_some(paid);
+        db.execute("INSERT INTO pay VALUES (?1, ?2, ?3)", params![request, paid.map(|n| n as i64), bond as i64]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// A query's rows as JSON objects keyed by column name.
@@ -493,7 +592,7 @@ fn rows(db: &Connection, sql: &str) -> Res<Rows> {
 mod tests {
     use super::*;
     use pqtlsn_explorer_indexer::ledger;
-    use pqtlsn_explorer_indexer::db::{add_tx, Ix, RequestEvent, Unreleased, TokenChange, Tx};
+    use pqtlsn_explorer_indexer::db::{add_tx, Ix, RequestEvent, SolChange, Unreleased, TokenChange, Tx};
 
     const MINT: &str = "mint";
 
@@ -521,17 +620,23 @@ mod tests {
         // A settlement whose seat never released carries the program's event.
         let unreleased: Vec<Unreleased> = accounts.iter().any(|(k, _)| *k == "unreleased").then(|| Unreleased { request: ix.accounts["request"].as_str().unwrap().into(), seat: "S".into() }).into_iter().collect();
         let requests = if ok { logs(std::slice::from_ref(&ix)) } else { vec![] };
-        add_tx(db, &t, &[ix], &tokens, &unreleased, &requests).unwrap();
+        add_tx(db, &t, &[ix], &tokens, &[], &unreleased, &requests).unwrap();
     }
 
     type Step<'a> = (&'a str, &'a [(&'a str, &'a str)]);
 
     /// One transaction at a place in the chain, holding several of the program's instructions.
-    fn at(db: &mut Connection, (slot, position): (u64, u64), payer: &str, steps: &[Step], tokens: &[(&str, i64)]) {
-        let t = Tx { signature: &format!("at{slot}-{position}"), program: "prog", slot, block_time: Some(86_400), ok: true, payer, fee: 5000, compute_units: Some(900), payer_delta: -5000, log_cut: false, position: Some(position) };
-        let ixs: Vec<Ix> = steps.iter().map(|(name, acc)| Ix { name: name.to_string(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None, units: None }).collect();
+    fn at(db: &mut Connection, place: (u64, u64), payer: &str, steps: &[Step], tokens: &[(&str, i64)]) {
+        at_with_sol(db, place, payer, steps, tokens, &[]);
+    }
+
+    /// The same, with the SOL of the accounts beside its payer's.
+    fn at_with_sol(db: &mut Connection, (slot, position): (u64, u64), payer: &str, steps: &[Step], tokens: &[(&str, i64)], sol: &[(&str, i64)]) {
+        let t = Tx { signature: &format!("at{slot}-{position}"), program: "prog", slot, block_time: Some(86_400 + slot as i64), ok: true, payer, fee: 5000, compute_units: Some(900), payer_delta: -5000, log_cut: false, position: Some(position) };
+        let ixs: Vec<Ix> = steps.iter().map(|(name, acc)| Ix { name: name.to_string(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: acc.iter().find(|(k, _)| *k == "check").map(|(_, check)| json!({ "mode": "pool", "prover_fee": 100, "seat_fee": 60, "prover_pay": 0, "check": check.parse::<u8>().unwrap() })), units: None }).collect();
+        let sol: Vec<SolChange> = sol.iter().map(|(a, delta)| SolChange { account: a.to_string(), delta: *delta }).collect();
         let tokens: Vec<TokenChange> = tokens.iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
-        add_tx(db, &t, &ixs, &tokens, &[], &logs(&ixs)).unwrap();
+        add_tx(db, &t, &ixs, &tokens, &sol, &[], &logs(&ixs)).unwrap();
     }
 
     /// The fees section as (role, amount, settlements).
@@ -658,7 +763,7 @@ mod tests {
             let request = acc.iter().find(|(k, _)| *k == "request").unwrap().1;
             let unreleased: Vec<Unreleased> = unreleased.iter().map(|s| Unreleased { request: request.into(), seat: s.to_string() }).collect();
             let requests = logs(std::slice::from_ref(&ix));
-            add_tx(&mut db, &t, &[ix], &[], &unreleased, &requests).unwrap();
+            add_tx(&mut db, &t, &[ix], &[], &[], &unreleased, &requests).unwrap();
         }
         let (_, s) = compute(&db).unwrap();
         let seats: Vec<_> = section(&s, "seats").iter().map(|r| (r["seat"].as_str().unwrap(), r["sealed"].as_i64().unwrap(), r["released"].as_i64().unwrap())).collect();
@@ -687,7 +792,7 @@ mod tests {
         for (n, tx) in txs.iter().enumerate() {
             let r = ledger::read(tx, PROGRAM, &layouts);
             let t = Tx { signature: &format!("sig{n}"), program: PROGRAM, slot: r.slot, block_time: r.block_time, ok: r.ok, payer: &r.payer, fee: r.fee, compute_units: r.compute_units, payer_delta: r.payer_delta, log_cut: r.log_cut, position: r.position };
-            add_tx(&mut db, &t, &r.ixs, &r.tokens, &r.unreleased, &r.requests).unwrap();
+            add_tx(&mut db, &t, &r.ixs, &r.tokens, &r.sol, &r.unreleased, &r.requests).unwrap();
         }
         let (_, s) = compute(&db).unwrap();
         let mut seats: Vec<_> = section(&s, "seats").iter().map(|r| (r["seat"].as_str().unwrap(), r["sealed"].clone(), r["released"].clone())).collect();
@@ -700,6 +805,128 @@ mod tests {
         // What the request offered its seat, and the builders' twentieth on top; its requester proved it, so no prover's fee.
         let fee = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
         assert_eq!((fee("seat owner"), fee("builder"), fee("prover")), (Some(json!(67_000_000)), Some(json!(3_350_000)), None));
+    }
+
+    /// Devnet's pool request `hMaJVDnZ…`, each of its six transactions as `getTransaction` gives it. The requester closed the
+    /// prover's buffer: its SOL went back to the prover all the same.
+    #[test]
+    fn a_real_pool_request_shows_what_its_prover_was_paid_and_spent() {
+        const PROGRAM: &str = "aQTLjz5u3FJMd2y1qZiMadaHktSoXUfqzrMCMX7cQwS";
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let txs: Vec<Value> = serde_json::from_str(include_str!("../../tests/fixtures/pool.json")).unwrap();
+        let mut db = db::open(":memory:").unwrap();
+        for (n, tx) in txs.iter().enumerate() {
+            let r = ledger::read(tx, PROGRAM, &layouts);
+            let t = Tx { signature: &format!("sig{n}"), program: PROGRAM, slot: r.slot, block_time: r.block_time, ok: r.ok, payer: &r.payer, fee: r.fee, compute_units: r.compute_units, payer_delta: r.payer_delta, log_cut: r.log_cut, position: r.position };
+            add_tx(&mut db, &t, &r.ixs, &r.tokens, &r.sol, &r.unreleased, &r.requests).unwrap();
+        }
+        let (_, s) = compute(&db).unwrap();
+        let pool = section(&s, "pool");
+        assert_eq!(pool.len(), 1);
+        let is = |k: &str, v: Value| assert_eq!(pool[0][k], v, "{k}");
+        is("prover", json!("9jCYhUZSQg3PJha4Bh5r9QgfcdNiLquG2s3R5oFuYZcn"));
+        is("reason", json!("TargetTypeMismatch"));
+        is("offered", json!(92_200_000));
+        is("paid", json!(92_200_000));
+        // The seat's fee and the builders' twentieth of it.
+        is("bond", json!(90_200_000 + 4_510_000));
+        is("transactions", json!(3.0));
+        is("fee_lamports", json!(15_000.0));
+        is("locked_lamports", json!(8_886_325));
+        let time = |n: usize| txs[n]["blockTime"].as_i64().unwrap();
+        is("locked_seconds", json!(time(5) - time(1)));
+        is("locked_now", json!(0));
+        // The rule agrees with the settlement: the prover's account gained its fee and its bond.
+        assert_eq!(section(&s, "fees").iter().find(|r| r["role"] == json!("prover")).unwrap()["amount"], pool[0]["paid"]);
+        // Every account closed, each party is left with the fees it paid.
+        let prover = &section(&s, "provers")[0];
+        assert_eq!((&prover["fee_paid"], &prover["fee_unknown"], &prover["net_lamports"]), (&json!(92_200_000), &json!(0), &json!(-15_000.0)));
+        for c in section(&s, "costs") {
+            assert_eq!(c["net_lamports"].as_f64().unwrap(), -c["fee_lamports"].as_f64().unwrap(), "{}", c["role"]);
+        }
+    }
+
+    /// What answering for others took and paid, in the cases that are easy to get wrong; and nothing a stranger adds counts.
+    #[test]
+    fn each_prover_has_its_own_attempt_its_pay_and_its_rent() {
+        const CHECKED: &str = "1";
+        let mut db = db::open(":memory:").unwrap();
+        let mut slot = 0;
+        // Each step one second after the last, in a transaction of its own, paid by `payer`.
+        let mut step = |steps: &[Step], payer: &str, sol: &[(&str, i64)]| {
+            slot += 1;
+            at_with_sol(&mut db, (slot, 0), payer, steps, &[], sol);
+        };
+        let acc = |r: &'static str, more: &[(&'static str, &'static str)]| [&[("request", r), ("mint", MINT), ("seat", "S")], more].concat();
+        let create = |r, check| acc(r, &[("payer", "rq"), ("requester", "rq"), ("check", check)]);
+        let commit = |r, who, buffer| acc(r, &[("submitter", who), ("buffer", buffer)]);
+        let close = |r, who, buffer| acc(r, &[("submitter", who), ("buffer", buffer)]);
+        let end = |r, ends| acc(r, &[("ends", ends)]);
+
+        // No answer: no fee. The requester closes the buffer, which somebody topped up, and sends the prover SOL beside it.
+        step(&[("CREATE_REQUEST", &create("N", CHECKED))], "rq", &[("rq", -5_000)]);
+        step(&[("COMMIT", &commit("N", "p1", "n"))], "p1", &[("n", 900), ("p1", -5_900)]);
+        step(&[("SETTLE", &end("N", "6 263"))], "x", &[]);
+        step(&[("CLOSE_BUFFER", &close("N", "p1", "n"))], "rq", &[("n", -950), ("p1", 1_000_950)]);
+        // The first prover's seat did not release; the second answered, and its buffer is still there.
+        step(&[("CREATE_REQUEST", &create("T", CHECKED))], "rq", &[]);
+        step(&[("COMMIT", &commit("T", "p1", "t1"))], "p1", &[]);
+        step(&[("REOPEN", &acc("T", &[])), ("COMMIT", &commit("T", "p2", "t2"))], "p2", &[("t2", 700), ("p2", -5_700)]);
+        step(&[("SETTLE", &end("T", "4 0"))], "x", &[]);
+        // Two settled in one transaction, to one prover. It closes V's buffer beside work on W: the SOL is V's all the same.
+        // It paid for V's creation too: that rent is no response buffer's, and V is not closed yet.
+        step(&[("CREATE_REQUEST", &acc("V", &[("payer", "p3"), ("requester", "rq"), ("check", CHECKED)]))], "p3", &[("V", 2_000), ("p3", -7_000)]);
+        step(&[("CREATE_REQUEST", &create("W", CHECKED))], "rq", &[]);
+        step(&[("COMMIT", &commit("V", "p3", "v"))], "p3", &[("v", 800), ("p3", -5_800)]);
+        step(&[("CLOSE_BUFFER", &close("V", "p3", "v")), ("COMMIT", &commit("W", "p3", "w"))], "p3", &[("v", -800), ("p3", -4_200)]);
+        step(&[("SETTLE", &end("V", "4 0")), ("SETTLE", &end("W", "8 1"))], "x", &[]);
+        // One prover's two attempts, with a pause between its buffers; no check, so no bond; a stranger closes the request.
+        step(&[("CREATE_REQUEST", &create("Q", "0"))], "rq", &[("Q", 10), ("rq", -5_010)]);
+        step(&[("COMMIT", &commit("Q", "p4", "q"))], "p4", &[("q", 500), ("p4", -5_500)]);
+        step(&[("REOPEN", &acc("Q", &[])), ("CLOSE_BUFFER", &close("Q", "p4", "q"))], "x", &[("q", -500), ("p4", 500)]);
+        step(&[("COMMIT", &commit("Q", "p4", "q"))], "p4", &[("q", 300), ("p4", -5_300)]);
+        step(&[("SETTLE", &end("Q", "5 46"))], "x", &[]);
+        step(&[("CLOSE_BUFFER", &close("Q", "p4", "q")), ("CLOSE_REQUEST", &[("request", "Q"), ("closer", "x"), ("payer", "rq")])], "x", &[("q", -300), ("Q", -10), ("p4", 300), ("rq", 10)]);
+        // Not settled; somebody else paid for that transaction, and for the buffer. And one its requester answered itself.
+        step(&[("CREATE_REQUEST", &create("U", CHECKED))], "rq", &[]);
+        step(&[("COMMIT", &commit("U", "p5", "u"))], "sp", &[("u", 400), ("sp", -5_400)]);
+        step(&[("CREATE_REQUEST", &create("O", CHECKED))], "rq", &[]);
+        step(&[("COMMIT", &commit("O", "rq", "o"))], "rq", &[]);
+
+        // A sponsor's deposit comes back to the prover; what the prover puts into the same address next is its own. The request
+        // expires, and the node cut the log of that. Its batch's results account was funded with the template.
+        step(&[("WRITE", &[("request", "R"), ("submitter", "rq"), ("buffer", "tpl")])], "rq", &[("tpl", 20), ("res", 30), ("rq", -5_050)]);
+        step(&[("CREATE_REQUEST", &[&create("R", CHECKED)[..], &[("template", "tpl"), ("results", "res")]].concat())], "rq", &[("R", 10), ("rq", -5_010)]);
+        step(&[("COMMIT", &commit("R", "p6", "r"))], "sp", &[("r", 4_000), ("sp", -9_000)]);
+        step(&[("REOPEN", &acc("R", &[])), ("CLOSE_BUFFER", &close("R", "p6", "r"))], "x", &[("r", -4_000), ("p6", 4_000)]);
+        step(&[("COMMIT", &commit("R", "p6", "r"))], "p6", &[("r", 2_000), ("p6", -7_000)]);
+        step(&[("SETTLE", &acc("R", &[]))], "x", &[]);
+
+        let (_, s) = compute(&db).unwrap();
+        let mut pool: Vec<_> = section(&s, "pool").iter().map(|r| (r["request"].as_str().unwrap(), r["prover"].as_str().unwrap(), r["outcome"].as_str().unwrap().split(':').next().unwrap(), r["paid"].clone(), r["bond"].clone(), r["locked_lamports"].clone(), r["locked_seconds"].clone())).collect();
+        pool.sort_by_key(|r| (r.0, r.1));
+        let none = Value::Null;
+        assert_eq!(pool, [
+            ("N", "p1", "no answer", json!(0), json!(63), json!(900), json!(2)),
+            ("Q", "p4", "unanswered", json!(100), json!(0), json!(500), json!(3)),
+            ("R", "p6", "expired", json!(0), json!(63), json!(2_000), none.clone()),
+            ("T", "p1", "opened again", json!(0), json!(63), none.clone(), none.clone()),
+            ("T", "p2", "fulfilled", json!(100), json!(63), json!(700), none.clone()),
+            ("U", "p5", "not settled yet", none.clone(), json!(63), none.clone(), none.clone()),
+            ("V", "p3", "fulfilled", json!(100), json!(63), json!(800), json!(1)),
+            ("W", "p3", "faulted", json!(0), json!(63), none.clone(), none.clone()),
+        ]);
+        let prover = |p: &str| section(&s, "provers").iter().find(|r| r["prover"] == json!(p)).map(|r| (r["fee_offered"].as_i64().unwrap(), r["fee_paid"].as_i64().unwrap(), r["transactions"].as_f64().unwrap(), r["net_lamports"].as_f64().unwrap())).unwrap();
+        assert_eq!(prover("p1"), (200, 0, 1.0, -5_000.0));
+        assert_eq!(prover("p2"), (100, 100, 1.0, -5_700.0));
+        assert_eq!(prover("p3"), (200, 100, 1.5, -8_500.0));
+        assert_eq!(prover("p4"), (100, 100, 2.0, -10_000.0));
+        assert_eq!(prover("p5"), (100, 0, 0.0, 0.0));
+        assert_eq!(prover("p6"), (100, 0, 1.0, -7_000.0));
+        assert_eq!(prover("rq").0, 0);
+        let spent = |request: &str, who: &str| db.query_row("SELECT SUM(net) FROM flow WHERE request = ?1 AND who = ?2", [request, who], |r| r.get::<_, f64>(0)).unwrap();
+        // V's and W's shared transaction is split evenly, the buffer closed in it is not.
+        assert_eq!([spent("V", "p3"), spent("W", "p3"), spent("Q", "rq"), spent("U", "sp"), spent("R", "rq"), spent("R", "sp")], [-14_500.0, -2_500.0, -5_000.0, -5_400.0, -10_060.0, -9_000.0]);
     }
 
     /// Anyone may settle, beside instructions that log until the node cuts the log: the settlement's event is then lost.
@@ -716,7 +943,7 @@ mod tests {
             let t = Tx { signature: &format!("c{n}"), program: "prog", slot: n, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut, position: None };
             let ix = Ix { name: name.into(), tag: 0, accounts: [("request", request), ("seat", "S"), ("ends", ends)].iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None, units: None };
             let requests = logs(std::slice::from_ref(&ix));
-            add_tx(db, &t, &[ix], &[], &[], &requests).unwrap();
+            add_tx(db, &t, &[ix], &[], &[], &[], &requests).unwrap();
         };
         for (request, steps) in [("A", &["CREATE_REQUEST", "COMMIT", "SETTLE"][..]), ("B", &["CREATE_REQUEST", "SETTLE"]), ("C", &["CREATE_REQUEST"]), ("D", &["CREATE_REQUEST", "COMMIT", "RELEASE", "OPEN", "SETTLE"]), ("E", &["CREATE_REQUEST", "COMMIT", "RELEASE", "SETTLE"])] {
             for name in steps {
@@ -938,7 +1165,7 @@ mod tests {
         let mut db = db::open(":memory:").unwrap();
         let t = Tx { signature: "s", program: "prog", slot: 1, block_time: None, ok: true, payer: "x", fee: 5000, compute_units: Some(900_000), payer_delta: -5000, log_cut: false, position: None };
         let ix = |name: &str, units| Ix { name: name.into(), tag: 0, accounts: Map::new(), fields: None, units };
-        add_tx(&mut db, &t, &[ix("RELEASE", Some(70_000)), ix("OPEN", Some(380_000)), ix("SETTLE", None)], &[], &[], &[]).unwrap();
+        add_tx(&mut db, &t, &[ix("RELEASE", Some(70_000)), ix("OPEN", Some(380_000)), ix("SETTLE", None)], &[], &[], &[], &[]).unwrap();
         let (_, s) = compute(&db).unwrap();
         let steps: Vec<_> = section(&s, "steps").iter().map(|r| (r["step"].as_str().unwrap(), r["compute_units"].as_f64().unwrap())).collect();
         assert_eq!(steps, [("OPEN", 380_000.0), ("RELEASE", 70_000.0)]);
@@ -972,10 +1199,28 @@ mod tests {
         };
         let moved: Vec<TokenChange> = [("E-A", -24), ("P-A", 24), ("E-B", -20), ("P-B", 20)].iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
         let t = Tx { signature: "both", program: "prog", slot: 9, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false, position: None };
-        add_tx(&mut db, &t, &[settle("A"), settle("B")], &moved, &[], &[]).unwrap();
+        add_tx(&mut db, &t, &[settle("A"), settle("B")], &moved, &[], &[], &[]).unwrap();
         let (_, s) = compute(&db).unwrap();
         let amount = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
         assert_eq!((amount("prover"), amount("prover's bond, returned")), (Some(json!(40)), Some(json!(4))));
+    }
+
+    /// Two requests settled together to one prover's account, one answered and one faulted: one fee and one bond came back.
+    #[test]
+    fn a_faulted_bond_is_not_returned_beside_another_s_fee() {
+        let mut db = db::open(":memory:").unwrap();
+        let acc = |r: &'static str, e: &'static str, more: &[(&'static str, &'static str)]| [&[("request", r), ("escrow", e), ("mint", MINT)], more].concat();
+        let pay = [("prover_token", "P"), ("requester_token", "R"), ("seat_owner_token", "O"), ("builder_token", "B")];
+        for (n, r, e) in [(1, "A", "E-A"), (3, "B", "E-B")] {
+            at_with_sol(&mut db, (n, 0), "rq", &[("CREATE_REQUEST", &acc(r, e, &[("payer", "rq"), ("requester", "rq"), ("check", "1")]))], &[(e, 168), ("R", -168)], &[]);
+            at_with_sol(&mut db, (n + 1, 0), "pv", &[("COMMIT", &acc(r, e, &[("submitter", "pv")]))], &[(e, 63), ("P", -63)], &[]);
+        }
+        let end = |r, e, ends| acc(r, e, &[&pay[..], &[("ends", ends)]].concat());
+        at_with_sol(&mut db, (9, 0), "x", &[("SETTLE", &end("A", "E-A", "4 0")), ("SETTLE", &end("B", "E-B", "8 1"))],
+            &[("E-A", -231), ("E-B", -231), ("P", 163), ("R", 168), ("O", 120), ("B", 11)], &[]);
+        let (_, s) = compute(&db).unwrap();
+        let row = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| (r["amount"].as_i64().unwrap(), r["settlements"].as_i64().unwrap()));
+        assert_eq!((row("prover"), row("prover's bond, returned")), (Some((100, 1)), Some((63, 1))));
     }
 
     /// A request whose last seat did not release may be opened again and settled in one transaction: the event
@@ -987,7 +1232,7 @@ mod tests {
         tx(&mut db, 2, true, "pv", "COMMIT", &[("request", "A"), ("seat", "S"), ("submitter", "pv")], &[]);
         let ix = |name: &str| Ix { name: name.into(), tag: 0, fields: None, units: None, accounts: [("request".to_string(), json!("A"))].into_iter().collect() };
         let t = Tx { signature: "end", program: "prog", slot: 3, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false, position: None };
-        add_tx(&mut db, &t, &[ix("REOPEN"), ix("SETTLE")], &[], &[Unreleased { request: "A".into(), seat: "S".into() }], &[]).unwrap();
+        add_tx(&mut db, &t, &[ix("REOPEN"), ix("SETTLE")], &[], &[], &[Unreleased { request: "A".into(), seat: "S".into() }], &[]).unwrap();
         let (_, s) = compute(&db).unwrap();
         assert_eq!(section(&s, "requests")[0]["outcome"], json!("expired: no committed response"));
         assert_eq!((section(&s, "seats")[0]["sealed"].clone(), section(&s, "seats")[0]["released"].clone()), (json!(1), json!(0)));
@@ -1041,7 +1286,7 @@ mod tests {
             let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -7000, log_cut: false, position: None };
             let ix = Ix { name: name.into(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields, units: None };
             let tokens = [TokenChange { account: "tok".into(), mint: MINT.into(), decimals: 6, delta: 1 }];
-            add_tx(db, &t, &[ix], if name == "SETTLE" { &tokens } else { &[] }, &[], &[]).unwrap();
+            add_tx(db, &t, &[ix], if name == "SETTLE" { &tokens } else { &[] }, &[], &[], &[]).unwrap();
         };
         let terms = |fee: u64| Some(json!({ "url": "https://example.org/", "prover_fee": fee, "seat_fee": 0 }));
         // pv proves A and B for rq, offered 2 and 3; it also sends a failed SEAL for A.
@@ -1064,7 +1309,8 @@ mod tests {
         assert_eq!(provers.len(), 2);
         let pv = provers.iter().find(|r| r["prover"] == json!("pv")).unwrap();
         assert_eq!((&pv["requests"], &pv["self"], &pv["released"], &pv["fee_offered"]), (&json!(2), &json!(0), &json!(1), &json!(5)));
-        assert_eq!((&pv["decimals"], &pv["transactions"], &pv["fee_lamports"], &pv["net_lamports"]), (&json!(6), &json!(2.5), &json!(12_500.0), &json!(-17_500.0)));
+        // The payer's other 2000 a transaction went to none of the request's accounts: not the request's cost.
+        assert_eq!((&pv["decimals"], &pv["transactions"], &pv["fee_lamports"], &pv["net_lamports"]), (&json!(6), &json!(2.5), &json!(12_500.0), &json!(-12_500.0)));
         let own = provers.iter().find(|r| r["prover"] == json!("rq2")).unwrap();
         assert_eq!((&own["requests"], &own["self"], &own["released"], &own["fee_offered"]), (&json!(1), &json!(1), &json!(1), &json!(0)));
         // rq2 paid for its CreateRequest too: the request's transactions it paid for, as its prover.
@@ -1154,7 +1400,7 @@ mod tests {
             let (mint, delta) = if *request == "D" { (MINT, 500) } else { ("FAKE", i64::MAX) };
             let change = |account: &str, mint: &str, delta: i64| TokenChange { account: account.into(), mint: mint.into(), decimals: 6, delta };
             let tokens = [change("E", MINT, -7), change("RT", MINT, 7), change("EVIL", mint, delta)];
-            add_tx(&mut db, &t, &[ix], &tokens, &[], &[]).unwrap();
+            add_tx(&mut db, &t, &[ix], &tokens, &[], &[], &[]).unwrap();
         }
         let (_, s) = compute(&db).unwrap();
         let fees = section(&s, "fees");
@@ -1173,7 +1419,7 @@ mod tests {
                 let fee = if i == 0 { u64::MAX } else { i64::MAX as u64 };
                 let fields = (j == 0).then(|| json!({ "url": "https://x/\0\u{202e}<script>alert(1)</script>\"'&", "prover_fee": fee, "seat_fee": fee }));
                 let ix = Ix { name: name.to_string(), tag: 0, accounts: [("request", r.as_str()), ("requester", "rq"), ("submitter", "pv")].iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields, units: None };
-                add_tx(&mut db, &t, &[ix], &[], &[], &[]).unwrap();
+                add_tx(&mut db, &t, &[ix], &[], &[], &[], &[]).unwrap();
             }
         }
         let (_, s) = compute(&db).unwrap();

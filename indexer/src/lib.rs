@@ -67,6 +67,27 @@ pub fn decode_request(data: &[u8]) -> Option<Request> {
     })
 }
 
+/// What a request with a CreateRequest's `terms` (`ledger.rs`) pays the prover that committed it when it ends in `state`
+/// with `code`, and the bond that prover put up: upstream's own rule, `account::payout`, asked about an account that holds
+/// those terms. `None` where the terms were not decoded.
+pub fn prover_pay(terms: &serde_json::Value, state: u8, code: u32) -> Option<(u64, u64)> {
+    let n = |k: &str| terms[k].as_u64();
+    let mut r = [0u8; rq::HEAD_LEN];
+    let mut put = |at: usize, bytes: &[u8]| r[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, &rq::MAGIC);
+    put(rq::MODE, &[if terms["mode"] == crate::mode_name(rq::MODE_POOL) { rq::MODE_POOL } else { rq::MODE_SELF }]);
+    put(rq::SUBMITTER, &[1; 32]);
+    put(rq::RESULT_CODE, &code.to_le_bytes());
+    for (at, share, fee) in [(rq::PROVER_FEE, rq::BUILDER_ON_PROVER, n("prover_fee")?), (rq::SEAT_FEE, rq::BUILDER_ON_SEAT, n("seat_fee")?)] {
+        put(at, &fee.to_le_bytes());
+        put(share, &rq::builder_share(fee).to_le_bytes());
+    }
+    put(rq::PROVER_PAY, &[n("prover_pay")?.try_into().ok()?]);
+    put(rq::CHECK, &[n("check")?.try_into().ok()?]);
+    let bond = rq::bond(&r)?;
+    Some((account::payout(&r, state)?.prover.saturating_sub(bond), bond))
+}
+
 /// `None` unless all 8 magic bytes match and the length is the one its key's height gives.
 pub fn decode_seat(data: &[u8]) -> Option<Seat> {
     st::height_of(data)?;
@@ -141,6 +162,19 @@ mod tests {
         assert!(decode_request(&d).is_some());
         d[7] ^= 1;
         assert!(decode_request(&d).is_none());
+    }
+
+    /// The fee and bond of every way a pool request can end, as upstream's table says (`docs/DESIGN.md`, "Fees").
+    #[test]
+    fn a_prover_s_pay_is_upstream_s_rule() {
+        let terms = |pay: u8, check: u8| serde_json::json!({ "mode": "pool", "prover_fee": 1000, "seat_fee": 600, "prover_pay": pay, "check": check });
+        let (answer, matched) = (terms(rq::PAY_ON_ANSWER, rq::CHECK_TAGS), terms(rq::PAY_ON_MATCH, rq::CHECK_TAGS));
+        for state in [rq::FULFILLED, rq::UNANSWERED, rq::NO_ANSWER, rq::FAULTED, rq::EXPIRED, rq::RELEASED] {
+            assert_eq!(prover_pay(&answer, state, 0), Some((if matches!(state, rq::FULFILLED | rq::UNANSWERED) { 1000 } else { 0 }, 630)), "{state}");
+            assert_eq!(prover_pay(&matched, state, 0), Some((if state == rq::FULFILLED { 1000 } else { 0 }, 630)), "{state}");
+        }
+        assert_eq!(prover_pay(&terms(rq::PAY_ON_ANSWER, 0), rq::FULFILLED, 0), Some((1000, 0)));
+        assert_eq!(prover_pay(&serde_json::json!({}), rq::FULFILLED, 0), None);
     }
 
     /// A tag has one name: the generator's tags and the attested seats' do not overlap, so neither hides the other.

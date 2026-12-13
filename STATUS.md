@@ -38,8 +38,18 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
   leave them out.
 - Token and SOL amounts are whole-transaction balance changes. A settlement whose escrow moved for another reason in the
   same transaction is left out of the fees; a cost shared by several requests is split evenly between them. The fees table
-  trusts that the parties of a settlement send each other nothing else in that transaction.
-- An uploaded buffer that no request took is in no request's costs.
+  trusts that the parties of a settlement send each other nothing else in that transaction. It leaves out an account named
+  for two roles, which whoever settles can bring about for a role that is paid nothing; a prover's own rows do not depend on it.
+- Net SOL is fees and the rent in the request's accounts, followed account by account. SOL a party moved anywhere else is not
+  counted, nor is an account that was funded outside the program's own transactions. Who funded an account is read from whose
+  balance fell: where the transaction's payer and the account's party both spent SOL, it is taken to be the party. An account
+  closed and funded again within one transaction stays with whoever funded it first.
+- What a prover was paid is upstream's rule (`account::payout`) applied to the logged outcome, not a measurement. On devnet's
+  seven such requests it equals what the prover's token account gained over its commitment and the settlement (2026-12-13).
+- A prover's cost here is what the chain shows: fees, bond and rent. Its machine, traffic and session time are not on it. The
+  fee's token has no price on devnet, so what is paid is not set against what is spent.
+- An uploaded buffer that no request took is in no request's costs, unless one at the same address was taken later. One closed
+  only after its request's address was used again goes to the later request.
 - `backfill` stops paging at the first page with a signature it has. It does not start while the endpoint lacks a
   transaction that an older version of the index kept and that must be read again. A hole left before the `pending` table existed would not be
   found; the check would be to compare the endpoint's signature count with `tx`.

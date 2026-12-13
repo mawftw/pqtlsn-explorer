@@ -44,13 +44,14 @@ expect("wire crate", {"aaa"}, lambda t: c.wire_commits(*t.split("---\n")), f"{MA
 def index(script):
     with tempfile.TemporaryDirectory() as d:
         db = sqlite3.connect(f"{d}/i.db")
-        db.executescript("CREATE TABLE tx (id INTEGER PRIMARY KEY, ok, log_cut); CREATE TABLE ix (tx, name, units, pos, request); CREATE TABLE request_event (tx, pos, settled, request); INSERT INTO tx VALUES (1, 1, 0), (2, 1, 0), (3, 0, 0); INSERT INTO ix VALUES (1, 'SETTLE', 5, 0, 'A'), (2, 'SETTLE', 6, 1, 'B'), (3, 'SETTLE', 7, 0, 'A'); INSERT INTO request_event VALUES (1, 0, 1, 'A'), (2, 1, 1, 'B');" + script)
+        db.executescript("CREATE TABLE tx (id INTEGER PRIMARY KEY, ok, log_cut, fee); CREATE TABLE sol_change (tx, account, delta); CREATE TABLE ix (tx, name, units, pos, request); CREATE TABLE request_event (tx, pos, settled, request); INSERT INTO tx VALUES (1, 1, 0, 5), (2, 1, 0, 5), (3, 0, 0, 5); INSERT INTO sol_change VALUES (1, 'P', -9), (1, 'Q', 4), (2, 'P', -5), (3, 'P', -5); INSERT INTO ix VALUES (1, 'SETTLE', 5, 0, 'A'), (2, 'SETTLE', 6, 1, 'B'), (3, 'SETTLE', 7, 0, 'A'); INSERT INTO request_event VALUES (1, 0, 1, 'A'), (2, 1, 1, 'B');" + script)
         db.close()
         return c.index_faults(Path(f"{d}/i.db").read_bytes(), {"transactions": 3}, [{"step": "SETTLE", "count": 2}])
 
 
 expect("index", [], index, "SELECT 1;", [("SELECT 1", "DELETE FROM ix"), ("SELECT 1", "DELETE FROM tx WHERE id = 3"), ("SELECT 1", "UPDATE ix SET name = 'SEAL' WHERE tx = 1"), ("SELECT 1", "PRAGMA journal_mode = WAL"),
-    ("SELECT 1", "DELETE FROM request_event WHERE tx = 1"), ("SELECT 1", "UPDATE request_event SET request = 'B'"), ("SELECT 1", "INSERT INTO request_event VALUES (2, 0, 0, 'B')")])
+    ("SELECT 1", "DELETE FROM request_event WHERE tx = 1"), ("SELECT 1", "UPDATE request_event SET request = 'B'"), ("SELECT 1", "INSERT INTO request_event VALUES (2, 0, 0, 'B')"),
+    ("SELECT 1", "DELETE FROM sol_change WHERE account = 'Q'"), ("SELECT 1", "DELETE FROM sol_change WHERE tx = 3")])
 
 # The step that starts from the published index, with a web of our own behind `curl`.
 step = next(s["run"] for s in c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"] if s.get("name", "").startswith("Without a cached index"))

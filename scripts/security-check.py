@@ -118,6 +118,8 @@ def index_faults(raw, summary, steps):
         # such word stands at an instruction of ours about the same request.
         faults += [f"{n} settlements without their outcome" for (n,) in db.execute("SELECT COUNT(*) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'SETTLE' AND NOT log_cut AND NOT EXISTS (SELECT 1 FROM request_event e WHERE e.tx = ix.tx AND e.pos = ix.pos AND e.settled)") if n]
         faults += [f"{n} outcomes of no instruction" for (n,) in db.execute("SELECT COUNT(*) FROM request_event e WHERE NOT EXISTS (SELECT 1 FROM ix WHERE ix.tx = e.tx AND ix.pos = e.pos AND ix.request = e.request)") if n]
+        # SOL only moves: every transaction's changes add up to the fee it paid.
+        faults += [f"{n} transactions whose SOL does not add up" for (n,) in db.execute("SELECT COUNT(*) FROM tx WHERE fee <> -(SELECT COALESCE(SUM(delta), 0) FROM sol_change WHERE tx = tx.id)") if n]
         db.close()
     return faults
 
