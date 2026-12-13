@@ -18,6 +18,14 @@ The current state, what is next, and what is open. What was done before is in gi
   right is corrected. 4.1 is done (2026-12-13): the index keeps the program's request events, and the page says how each
   request concluded. On devnet so far 22 fulfilled, 1 unanswered, 1 without an answer, 1 sealed, 7 expired; the same
   numbers come from counting the events in the transactions' logs apart from our code. Next is 3.
+- Phase 3 is published (2026-12-13, run 49058192676, measured 02:50 UTC on a GitHub runner): of 29 public APIs, 16 work
+  end to end. 9 completed no probe (Eurostat, Statistics Netherlands, NOAA tides, Energinet, Federal Register, openFDA, GLEIF,
+  Crossref, DataCite), 3 probes ran out of their 60 s (USGS, NOAA space weather, UK carbon intensity), and the NIST beacon's
+  notarization came back with no response records after 25 s, though it worked in the trial at 02:08. The list is
+  `apis/apis.json`; the next run is the weekly one, Monday 05:07 UTC. Codex reviewed it before publishing; what it found is
+  corrected or below.
+- Upstream redeployed devnet after this (`4b7a520`, new ids, a fresh test mint, same `1b44a7f` code): the page still shows the
+  closed `aQTLjz5u…` until we follow `docs/REDEPLOY.md`.
 - The executable on the chain has the SHA-256 that upstream's `sol/DEVNET.md` gives for `1b44a7f` (checked 2026-12-12, and
   by `scripts/security-check.py` from now on).
 
@@ -56,6 +64,17 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 - `watch` keeps only the first of two changes of one account in one slot, and subscribes at `confirmed` without handling
   forks. The page does not use it.
 - `docs/REDEPLOY.md` says which steps were rehearsed and what devnet has not shown yet.
+- The API table tests upstream's command line client with the notary in the same process, and judges the answer with the
+  chain's limits and upstream's extractor. It is not a request through the chain: the chain's client may choose another group
+  or suite, and the program also refuses a stream that ends with an alert other than `close_notify`, which we do not check.
+- One probe or notarization is tried per API and week. "No probe completed" does not tell a server without post-quantum groups
+  from one that did not answer or refused the front page; a probe's 60 s covers all nine connections.
+- If `apis.json` on the site is ever answered 404, the next weekly run starts a new history. A published table that cannot be
+  read stops the hourly run, as the index does, rather than vanish.
+- Commits are dated in UTC since 2026-12-13 02:27 UTC (hooks and `security-check.py`); the check goes by each commit's own
+  committer time, so a commit given an earlier time on purpose would pass it. Earlier history keeps its time zone.
+- Four advisories in upstream's notary crates (`rsa`, `crypto-bigint`, `curve25519-dalek` 4.1.3) are judged in
+  `security-check.py`: we use them to verify public signatures only. GitHub's alert for `rsa` stays open.
 
 ## Open questions
 
