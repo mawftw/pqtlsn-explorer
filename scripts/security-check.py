@@ -132,13 +132,26 @@ def workflow_faults(text):
     return faults
 
 
+def open_read_only(path, raw):
+    """(the database at `path` opened read-only, or None; what is wrong with opening it). Whether it is in WAL mode is read
+    from its header (bytes 18-19, 2 for WAL), not asked of SQLite: some builds (macOS) cannot open a WAL database read-only
+    at all, others can, and the finding must be the same on both. One that does not open is a finding, never a crash."""
+    faults = ["in WAL mode: does not open read-only alone"] * (raw[:16] == b"SQLite format 3\x00" and 2 in raw[18:20])
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        faults += ["not sound"] * (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok")
+    except sqlite3.Error:
+        return None, faults + ["does not open read-only"]
+    return db, faults
+
+
 def index_faults(raw, summary, steps):
     """What is wrong with a published index, given the numbers published beside it."""
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "index.db").write_bytes(raw)
-        db = sqlite3.connect(f"file:{d}/index.db?mode=ro", uri=True)
-        faults = ["not sound"] * (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok")
-        faults += ["in WAL mode: does not open read-only alone"] * (db.execute("PRAGMA journal_mode").fetchone()[0] != "delete")
+        db, faults = open_read_only(f"{d}/index.db", raw)
+        if db is None:
+            return faults
         n = db.execute("SELECT COUNT(*) FROM tx").fetchone()[0]
         faults += [f"{n} transactions, the page counts {summary['transactions']}"] * (n != summary["transactions"])
         held = dict(db.execute("SELECT name, COUNT(*) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND units IS NOT NULL GROUP BY name"))
@@ -160,9 +173,9 @@ def program_index_faults(raw, about, rows, with_data=()):
     parse: the generated layouts no longer fit the program). A failed one may be anything: anyone can send one."""
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "own.db").write_bytes(raw)
-        db = sqlite3.connect(f"file:{d}/own.db?mode=ro", uri=True)
-        faults = ["not sound"] * (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok")
-        faults += ["in WAL mode: does not open read-only alone"] * (db.execute("PRAGMA journal_mode").fetchone()[0] != "delete")
+        db, faults = open_read_only(f"{d}/own.db", raw)
+        if db is None:
+            return faults
         n, i = db.execute("SELECT (SELECT COUNT(*) FROM tx), (SELECT COUNT(*) FROM ix)").fetchone()
         faults += [f"{n} transactions, the page counts {about['transactions']}"] * (n != about["transactions"])
         faults += [f"{i} instructions, the page counts {about['instructions']} and lists {len(rows)}"] * (not i == about["instructions"] == len(rows))
@@ -329,7 +342,9 @@ def recount_faults(raw, program, rpc, tags, page=None, most=300):
     published beside the index proves nothing here: it comes from the same site."""
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "index.db").write_bytes(raw)
-        db = sqlite3.connect(f"file:{d}/index.db?mode=ro", uri=True)
+        db, opened = open_read_only(f"{d}/index.db", raw)
+        if db is None:
+            return opened
         rows = lambda sql: db.execute(sql).fetchall()
         (last,) = db.execute("SELECT MAX(slot) FROM tx").fetchone()
         slots = dict(rows("SELECT signature, slot FROM tx"))

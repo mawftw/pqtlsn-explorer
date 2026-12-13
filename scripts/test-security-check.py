@@ -90,6 +90,27 @@ expect("index", [], index, "SELECT 1;", [("SELECT 1", "DELETE FROM ix"), ("SELEC
     ("SELECT 1", "DELETE FROM request_event WHERE tx = 1"), ("SELECT 1", "UPDATE request_event SET request = 'B'"), ("SELECT 1", "INSERT INTO request_event VALUES (2, 0, 0, 'B')"),
     ("SELECT 1", "DELETE FROM sol_change WHERE account = 'Q'"), ("SELECT 1", "DELETE FROM sol_change WHERE tx = 3")])
 
+# An index that does not open read-only is a finding, not a crash: one that is no database at all, and a WAL one on a
+# build that cannot open WAL read-only (macOS's: its open fails with "unable to open database file", as here).
+expect("an index that is no database", ["does not open read-only"], lambda t: c.index_faults(t.encode(), {"transactions": 3}, []), "not a database " * 100, [])
+
+
+def wal_where_it_does_not_open(script):
+    real = c.sqlite3.connect
+    def refuse(target, *a, **k):
+        if "mode=ro" in str(target):
+            raise c.sqlite3.OperationalError("unable to open database file")
+        return real(target, *a, **k)
+    c.sqlite3.connect = refuse
+    try:
+        return index(script)
+    finally:
+        c.sqlite3.connect = real
+
+
+expect("a WAL index where WAL does not open read-only", ["in WAL mode: does not open read-only alone", "does not open read-only"], wal_where_it_does_not_open, "PRAGMA journal_mode = WAL;", [])
+
+
 def own_index(script):
     with tempfile.TemporaryDirectory() as d:
         db = sqlite3.connect(f"{d}/s.db")
