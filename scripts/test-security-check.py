@@ -311,5 +311,53 @@ expect("publish only what passes the privacy scan", "publishes", publish, HERE, 
 for i, x in enumerate(SAMPLES):
     expect(f"chain data does not stop publishing, sample {i}", "publishes", lambda t: publish(t, "chain"), x, [])
 
+# The seat's server, from the facts its read-only script prints: a sound server, then each thing that must not pass.
+SERVER = """sshd.passwordauthentication no
+sshd.kbdinteractiveauthentication no
+sshd.permitrootlogin no
+sshd.pubkeyauthentication yes
+sshd.allowusers ops
+sshd.x11forwarding no
+sshd.allowtcpforwarding no
+sshd.allowagentforwarding no
+sshd.allowstreamlocalforwarding no
+sshd.permittunnel no
+sshd.maxauthtries 3
+ufw.status active
+ufw.default deny (incoming), allow (outgoing), disabled (routed)
+ufw.allow 22/tcp
+ufw.allow 47910/tcp
+listen udp/68
+listen tcp/22
+shell.seat /usr/sbin/nologin
+shell.seat-signer /usr/sbin/nologin
+signer.home 700 seat-signer
+payer 600 seat
+upgrades.periodic 1
+upgrades.unit enabled
+needrestart.seat yes
+bin./usr/local/bin/pqtlsn cfd095a755949bf9ba816b03d438916380cd00e8e8e60237b59a9ab4debacf88
+bin./usr/local/bin/pqtlsn-sol 3f625ef825844973a8c2b9f805b7d097b6fb5e065de381b404cefe185e7619ec
+unit.pqtlsn-seat seat inactive disabled
+unit.pqtlsn-seat-signer seat-signer inactive disabled
+"""
+expect("seat server", [], lambda t: c.server_faults(c.seat_facts(t), True), SERVER, [
+    ("passwordauthentication no", "passwordauthentication yes"), ("kbdinteractiveauthentication no", "kbdinteractiveauthentication yes"),
+    ("permitrootlogin no", "permitrootlogin prohibit-password"), ("allowusers ops", "allowusers ops seat"), ("x11forwarding no", "x11forwarding yes"),
+    ("allowtcpforwarding no", "allowtcpforwarding yes"), ("allowagentforwarding no", "allowagentforwarding yes"), ("permittunnel no", "permittunnel yes"),
+    ("allowstreamlocalforwarding no", "allowstreamlocalforwarding all"), ("maxauthtries 3", "maxauthtries 6"), ("sshd.pubkeyauthentication yes\n", ""),
+    ("ufw.status active", "ufw.status inactive"), ("deny (incoming)", "allow (incoming)"), ("ufw.allow 47910/tcp", "ufw.allow 47910/tcp\nufw.allow 8080/tcp"),
+    ("ufw.allow 22/tcp\n", ""), ("listen tcp/22", "listen tcp/22\nlisten tcp/5432"), ("listen udp/68", "listen udp/53"),
+    ("shell.seat /usr/sbin/nologin", "shell.seat /bin/bash"), ("shell.seat-signer /usr/sbin/nologin\n", ""),
+    ("signer.home 700 seat-signer", "signer.home 750 seat-signer"), ("signer.home 700 seat-signer", "signer.home 700 seat"),
+    ("payer 600 seat", "payer 600 seat\nsigner.loose file"), ("payer 600 seat", "payer 600 seat\nsigner.readable_by_seat x"),
+    ("payer 600 seat", "payer 644 seat"), ("payer 600 seat", "payer 600 seat\npayer.readable_by_signer x"), ("payer 600 seat\n", ""),
+    ("upgrades.periodic 1", "upgrades.periodic 0"), ("upgrades.unit enabled", "upgrades.unit disabled"), ("needrestart.seat yes\n", ""),
+    ("cfd095a755949bf9", "cfd095a755949bf8"), ("bin./usr/local/bin/pqtlsn-sol 3f6", "bin./usr/local/bin/pqtlsn-sol 0f6"),
+    ("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat root inactive"), ("unit.pqtlsn-seat-signer seat-signer", "unit.pqtlsn-seat-signer seat"),
+    ("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat seat active")])
+expect("seat server running, answering its port", [], lambda t: c.server_faults(c.seat_facts(t), True), SERVER.replace("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat seat active") + "listen tcp/47910\n", [])
+expect("seat server, a login without a key", [], lambda t: c.server_faults(c.seat_facts(t), t == SERVER), SERVER, [("ops", "ops ")])
+
 print("all noticed" if not failed else f"{failed} failed")
 sys.exit(bool(failed))

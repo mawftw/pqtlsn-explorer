@@ -5,8 +5,8 @@
 
 Needs `gh`, logged in as the repository's owner, and Python's `yaml`. Checks GitHub's protections and alerts, who and what
 has access, what outsiders sent, the workflows, the published pages and data, the program on devnet
-against the build our decoder is for, this checkout (secrets, hooks, who committed), and known advisories
-for every crate and npm package in the lock files (asked of osv.dev by public package name and version).
+against the build our decoder is for, this checkout (secrets, hooks, who committed), the devnet seat's server where
+this machine reaches it, and known advisories for every crate and npm package in the lock files (asked of osv.dev by public package name and version).
 
 It grows with the project: workflows, lock files and published pages are found, not listed, and
 `coverage` reports a part of the repository that nobody has thought about here yet. A change that
@@ -642,8 +642,100 @@ def coverage():
     check("nothing of ours listens on the network", not listens, listens or "")
 
 
+# The devnet seat's server (ideas of the seat plan, step 12), reached through the `seat` alias of ~/.ssh/config where one is
+# set; skipped where none is. Only what is read below is printed: kinds, ports and modes, never the server's address.
+SEAT_SSH = "seat"
+# The v0.1.0 release's aarch64 binaries, as its SHA256SUMS lists them and as we rebuilt them byte for byte.
+SEAT_BINARIES = {
+    "/usr/local/bin/pqtlsn": "cfd095a755949bf9ba816b03d438916380cd00e8e8e60237b59a9ab4debacf88",
+    "/usr/local/bin/pqtlsn-sol": "3f625ef825844973a8c2b9f805b7d097b6fb5e065de381b404cefe185e7619ec",
+}
+SEAT_SSHD = {"passwordauthentication": "no", "kbdinteractiveauthentication": "no", "permitrootlogin": "no", "pubkeyauthentication": "yes",
+             "allowusers": "ops", "x11forwarding": "no", "allowtcpforwarding": "no", "allowagentforwarding": "no",
+             "allowstreamlocalforwarding": "no", "permittunnel": "no", "maxauthtries": "3"}
+SEAT_PORTS = {"22/tcp", "47910/tcp"}
+# Listening outside loopback beyond those: the DHCP clients (v4, v6) that give the server its address; ufw lets in only their replies.
+SEAT_CLIENTS = {"udp/68", "udp/546"}
+# Read-only, as root (ops's sudo): one "key value" line for each fact.
+SEAT_FACTS = r"""
+sshd -T | awk '{print "sshd." $1, $2}'
+ufw status verbose | awk '/^Status:/{print "ufw.status", $2} /^Default:/{sub(/^Default: */, ""); print "ufw.default", $0} / ALLOW IN /{p=$1; if (p !~ /\//) p=p "/tcp"; print "ufw.allow", p}'
+ss -Htlnu | awk '{a=$5; sub(/:[0-9]+$/, "", a); port=$5; sub(/.*:/, "", port); if (a !~ /^(127\.|\[::1\]|::1)/) print "listen", $1 "/" port}'
+for u in seat seat-signer; do echo "shell.$u $(getent passwd $u | cut -d: -f7)"; done
+echo "signer.home $(stat -c '%a %U' ~seat-signer)"
+find ~seat-signer/.config -type d ! -perm 700 -printf 'signer.loose dir\n' -o -type f ! -perm 600 -printf 'signer.loose file\n'
+find ~seat-signer -mindepth 1 | while read -r f; do sudo -u seat test -r "$f" && echo "signer.readable_by_seat x"; done
+echo "payer $(stat -c '%a %U' ~seat/.config/pqtlsn-sol/devnet.json)"
+sudo -u seat-signer test -r ~seat/.config/pqtlsn-sol/devnet.json && echo "payer.readable_by_signer x"
+echo "upgrades.periodic $(apt-config dump APT::Periodic::Unattended-Upgrade | sed -n 's/.*"\(.*\)";/\1/p')"
+echo "upgrades.unit $(systemctl is-enabled unattended-upgrades)"
+grep -q 'pqtlsn-seat' /etc/needrestart/conf.d/50-seat.conf && echo "needrestart.seat yes"
+sha256sum /usr/local/bin/pqtlsn /usr/local/bin/pqtlsn-sol | awk '{print "bin." $2, $1}'
+for u in pqtlsn-seat pqtlsn-seat-signer; do echo "unit.$u $(systemctl show -P User $u.service) $(systemctl is-active $u.service) $(systemctl is-enabled $u.service)"; done
+"""
+
+
+def seat_facts(text):
+    """{key: [values]} from SEAT_FACTS's output."""
+    facts = {}
+    for line in text.splitlines():
+        k, _, v = line.strip().partition(" ")
+        if k:
+            facts.setdefault(k, []).append(v.strip())
+    return facts
+
+
+def server_faults(facts, password_refused):
+    """What is wrong with the seat's server, from its facts and whether a login without a key was refused."""
+    one = lambda k: (facts.get(k) or [""])[0]
+    faults = [f"sshd {k} is {one('sshd.' + k) or 'unset'}, not {v}" for k, v in SEAT_SSHD.items() if one("sshd." + k) != v]
+    faults += ["a login without a key is not refused"] * (not password_refused)
+    faults += ["ufw is not active"] * (one("ufw.status") != "active")
+    faults += ["ufw lets in what it is not asked"] * (not one("ufw.default").startswith("deny (incoming)"))
+    allowed = set(facts.get("ufw.allow", []))
+    faults += [f"ufw allows {sorted(allowed)}, not {sorted(SEAT_PORTS)}"] * (allowed != SEAT_PORTS)
+    listening = {p for p in facts.get("listen", []) if p.startswith("tcp/") or p.startswith("udp/")}
+    stray = sorted(p for p in listening if f"{p.split('/')[1]}/{p.split('/')[0]}" not in SEAT_PORTS and p not in SEAT_CLIENTS)
+    faults += [f"listening outside loopback beyond 22 and 47910: {stray}"] * bool(stray)
+    faults += [f"{u} can log in ({one('shell.' + u) or 'no such user'})" for u in ("seat", "seat-signer") if one("shell." + u) != "/usr/sbin/nologin"]
+    faults += [f"the signer's home is {one('signer.home') or 'missing'}, not 700 seat-signer"] * (one("signer.home") != "700 seat-signer")
+    faults += [f"{len(facts.get('signer.loose', []))} of the signer's files or folders are not owner-only"] * bool(facts.get("signer.loose"))
+    faults += [f"the seat user can read {len(facts.get('signer.readable_by_seat', []))} of the signer's files"] * bool(facts.get("signer.readable_by_seat"))
+    faults += [f"the payer keypair is {one('payer') or 'missing'}, not 600 seat"] * (one("payer") != "600 seat")
+    faults += ["the signer can read the payer keypair"] * bool(facts.get("payer.readable_by_signer"))
+    faults += ["unattended upgrades are off"] * (one("upgrades.periodic") != "1" or one("upgrades.unit") != "enabled")
+    faults += ["needrestart may restart the seat"] * (one("needrestart.seat") != "yes")
+    faults += [f"{b} is not the v0.1.0 release's" for b, h in SEAT_BINARIES.items() if one("bin." + b) != h]
+    for unit, user in (("pqtlsn-seat", "seat"), ("pqtlsn-seat-signer", "seat-signer")):
+        u = one("unit." + unit).split()
+        faults += [f"{unit} does not run as {user}"] * (not u or u[0] != user)
+        # Running, the seat answers its port.
+        faults += [f"{unit} runs but nothing listens on 47910"] * (unit == "pqtlsn-seat" and len(u) > 1 and u[1] == "active" and "tcp/47910" not in listening)
+    return faults
+
+
+def server():
+    conf = subprocess.run(["ssh", "-G", SEAT_SSH], capture_output=True, text=True).stdout
+    if f"hostname {SEAT_SSH}\n" in conf or not conf:
+        print("info  no seat server set up on this machine (no `seat` alias): not checked")
+        return
+    p = subprocess.run(["ssh", "-T", "-o", "ControlPath=none", SEAT_SSH, "sudo -n bash -s"], input=SEAT_FACTS, capture_output=True, text=True, timeout=120)
+    # Its error text may name the address: only its exit code is reported.
+    if p.returncode or not p.stdout:
+        check("the seat's server could be read", False, f"ssh exit {p.returncode}")
+        return
+    # A login offering no key must be refused by the server, whatever the client's own settings say.
+    q = subprocess.run(["ssh", "-T", "-o", "ControlPath=none", "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive",
+                        "-o", "BatchMode=yes", "-o", "NumberOfPasswordPrompts=0", SEAT_SSH, "true"], capture_output=True, text=True, timeout=60)
+    refused = q.returncode != 0 and "Permission denied (publickey)" in q.stderr
+    faults = server_faults(seat_facts(p.stdout), refused)
+    check("the seat's server: key-only login, no forwarding, only 22 and 47910, keys owner-only and apart, updates on, release binaries", not faults, faults or "")
+    units = {u: one.split()[1:] for u, one in ((k[5:], v[0]) for k, v in seat_facts(p.stdout).items() if k.startswith("unit."))}
+    print(f"info  seat units (active, enabled): {units}")
+
+
 if __name__ == "__main__":
-    for part in (protections, access, alerts, workflows, page, data, program, checkout, advisories, coverage):
+    for part in (protections, access, alerts, workflows, page, data, program, checkout, advisories, coverage, server):
         try:
             part()
         except Exception as e:  # a check that cannot run is something to look at, not a pass
