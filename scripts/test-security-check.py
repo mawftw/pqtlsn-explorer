@@ -39,6 +39,11 @@ expect("a job's name", [], c.workflow_faults, "permissions: {contents: read}\non
 LOG = f"aaa {c.UTC_SINCE} +0000 +0000\nbbb {c.UTC_SINCE - 1} -0700 -0700\n"
 expect("commit dates", [], c.date_faults, LOG, [("aaa 1797128822 +0000 +0000", "aaa 1797128822 -0700 +0000"), ("aaa 1797128822 +0000 +0000", "aaa 1797128822 +0000 +0300"), ("+0000 +0000\n", "+0000\n")])
 
+APIS = '{"runs": [{"where": "GitHub runner", "started": 1797128822, "upstream": "1b44a7f", "apis": [{"url": "https://a.example/v1.2.3.4x", "bytes": 1353}]}]}'
+expect("API table", [], lambda t: c.apis_faults(t, 1797128822 + 86400), APIS, [
+    ("GitHub runner", "a laptop"), ("1797128822", "1796000000"), ('"bytes"', '"seen_from": "198.51.100.7", "bytes"'), ('"bytes"', '"seen_from": "2001:db8:0:0:0:0:0:1", "bytes"'), ('"runs": [{', '"runs": [{"where": "x"}, {'),
+])
+
 MANIFEST = 'pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "aaa" }\n'
 LOCK = 'name = "pqtlsn-sol-wire"\nversion = "0.1.0"\nsource = "git+https://github.com/emberian/pqtlsn?rev=aaa#aaa"\n'
 expect("wire crate", {"aaa"}, lambda t: c.wire_commits(*t.split("---\n")), f"{MANIFEST}---\n{LOCK}", [('rev = "aaa"', 'branch = "main"'), ("?rev=aaa", "?branch=main"), ("#aaa", "#bbb"), ("emberian/pqtlsn?", "someone/pqtlsn?")])

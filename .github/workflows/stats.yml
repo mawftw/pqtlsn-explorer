@@ -2,6 +2,8 @@
 # page stays current without a machine of ours running. The index is kept between runs in the Actions
 # cache, and is also published beside the page (open data). If the cache is gone, the published index is
 # the starting point; if that is gone too, backfill reads the whole history from the ledger again.
+# Once a week it also measures which public web APIs work with pqtlsn (apis/), from the runner; between two
+# measurements the published table is carried over as it is.
 name: stats
 
 on:
@@ -9,7 +11,14 @@ on:
     # Hourly, off the top of the hour. GitHub never fired the first expression ("17 * * * *") in eight
     # hours; a changed expression makes it register the schedule again.
     - cron: "41 * * * *"
+    # Weekly, Monday: the API table.
+    - cron: "7 5 * * 1"
   workflow_dispatch:
+    inputs:
+      apis:
+        description: Measure the public APIs too
+        type: boolean
+        default: false
 
 # Each job gets only what it needs: the build reads the repository; only the deploy may write Pages.
 permissions:
@@ -24,7 +33,53 @@ env:
   SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
 
 jobs:
+  apis:
+    if: github.event.schedule == '7 5 * * 1' || inputs.apis
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apis
+      - name: Test before measuring
+        working-directory: apis
+        run: cargo test -q --locked
+      - name: Build upstream's pqtlsn at the commit we pin
+        working-directory: apis
+        run: |
+          rev=$(grep -om1 'rev = "[0-9a-f]\{40\}"' Cargo.toml | cut -d'"' -f2)
+          cargo install -q --locked --git https://github.com/emberian/pqtlsn --rev "$rev" --root "$RUNNER_TEMP/upstream" pqtlsn-cli
+      - name: Measure
+        # Ten connections to each server: nine short probes and one notarized request.
+        working-directory: apis
+        timeout-minutes: 40
+        run: cargo run -q --locked --release -- measure "$RUNNER_TEMP/upstream/bin/pqtlsn" > "$RUNNER_TEMP/run.json"
+      - name: Add the run to the published history
+        working-directory: apis
+        run: |
+          # A history that is there but cannot be read stops the run: a new one must never replace it.
+          code=$(curl -sS --retry 3 -o "$RUNNER_TEMP/published.json" -w '%{http_code}' "$SITE/apis.json" || true)
+          case "$code" in
+            200) published="$RUNNER_TEMP/published.json" ;;
+            404) published=none ;;
+            *) echo "::error::$SITE/apis.json answered '$code'"; exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/out"
+          cargo run -q --locked --release -- history "$published" "$RUNNER_TEMP/run.json" > "$RUNNER_TEMP/out/apis.json"
+          jq -c '.runs[-1].apis[] | {name, result}' "$RUNNER_TEMP/out/apis.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apis
+          path: ${{ runner.temp }}/out/apis.json
+          retention-days: 7
+
   build:
+    # Also when the API measurement was skipped or failed: the stats are published either way.
+    needs: apis
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -102,6 +157,21 @@ jobs:
         run: |
           mkdir -p web/public
           cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json > web/public/stats.json
+      - name: This week's API table
+        if: needs.apis.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apis
+          path: web/public
+      - name: Otherwise the published one, as it is
+        if: needs.apis.result != 'success'
+        run: |
+          code=$(curl -sS --retry 3 -o web/public/apis.json -w '%{http_code}' "$SITE/apis.json" || true)
+          case "$code" in
+            200) jq -e '.runs | type == "array"' web/public/apis.json > /dev/null ;;
+            404) rm -f web/public/apis.json; echo "no API table published yet" ;;
+            *) echo "::error::$SITE/apis.json answered '$code'; not publishing without it"; exit 1 ;;
+          esac
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24

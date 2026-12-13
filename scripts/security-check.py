@@ -23,9 +23,17 @@ OWNER = REPO.split("/")[0]
 SITE = "https://mawftw.github.io/pqtlsn-explorer"
 ROOT = Path(__file__).resolve().parent.parent
 # The top-level folders whose risks this script and the tests cover.
-PARTS = {".claude", ".githooks", ".github", "docs", "indexer", "scripts", "web"}
+PARTS = {".claude", ".githooks", ".github", "apis", "docs", "indexer", "scripts", "web"}
 # Files that bring in other people's code; only the first two kinds are read by `advisories`.
 LOCKS = ("Cargo.lock", "package-lock.json")
+# Advisories read and judged: each reaches only upstream's notary crates, which the API measurement (apis/) uses to verify
+# public signatures and nothing else. Another version or another advisory is reported again.
+KNOWN = {
+    ("rsa", "0.9.10", "RUSTSEC-2023-0071"): "timing of a private-key operation; only public keys are used",
+    ("rsa", "0.9.10", "GHSA-c38w-74pg-36hr"): "the same advisory as RUSTSEC-2023-0071",
+    ("crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
+    ("curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic; at worst a valid Ed25519 signature is refused",
+}
 OTHER_DEPS = r"(yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|requirements.*\.txt|pyproject\.toml|uv\.lock|go\.mod|Gemfile|Dockerfile.*|(docker-)?compose.*\.ya?ml|\.gitmodules)"
 TRACKED = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
 bad = 0
@@ -124,11 +132,25 @@ def index_faults(raw, summary, steps):
     return faults
 
 
+def apis_faults(raw, now):
+    """What is wrong with the published API table: stale, measured from anywhere but a GitHub runner, or holding an IP."""
+    runs = json.loads(raw).get("runs") or [{}]
+    faults = ["not measured within eight days"] * (now - runs[-1].get("started", 0) > 8 * 86400)
+    faults += ["a run not measured on a GitHub runner"] * any(r.get("where") != "GitHub runner" for r in runs)
+    faults += [f"an IP address: {ip}" for ip in re.findall(r"(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])|\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b", raw, re.I)]
+    return faults
+
+
 def wire_commits(manifest, lock):
-    """Every commit the wire crate is asked for and resolved to; a branch or a tag counts as one too."""
-    asked = re.findall(r"^pqtlsn-sol-wire = (.*)$", manifest, re.M)
-    got = re.findall(r'^name = "pqtlsn-sol-wire"\nversion = ".*"\nsource = "git\+https://github\.com/emberian/pqtlsn\?rev=(\w+)#(\w+)"$', lock, re.M)
-    return {(re.search(r'rev = "(\w+)"', a) or [0, f"asked as {a}"])[1] for a in asked} | ({c for pair in got for c in pair} or {"not resolved to a commit"})
+    """Every commit upstream's crates are asked for and resolved to; a branch or a tag counts as one too."""
+    upstream = r"pqtlsn-(?!explorer)[\w-]+"
+    asked = re.findall(rf"^{upstream} = (.*)$", manifest, re.M)
+    got = re.findall(rf'^name = "{upstream}"\nversion = ".*"\n(?:source = "(.*)")?', lock, re.M)
+    commits = {(re.search(r'rev = "(\w+)"', a) or [0, f"asked as {a}"])[1] for a in asked}
+    for source in got or [""]:
+        m = re.fullmatch(r"git\+https://github\.com/emberian/pqtlsn\?rev=(\w+)#(\w+)", source)
+        commits |= set(m.groups()) if m else {"not resolved to a commit"}
+    return commits
 
 
 def fetch(url, data=None, raw=False):
@@ -198,6 +220,8 @@ def page():
         check(f"/{p} loads and runs only our own files", not faults, faults or "")
         for x in Page(html).loads if not faults else []:
             fetch(urllib.parse.urljoin(f"{SITE}/{p}", x), raw=True)  # raises if it is not there
+    faults = apis_faults(fetch(f"{SITE}/apis.json"), time.time())
+    check("the API table is this week's, measured on a GitHub runner, with no IP address", not faults, faults or "")
     doc = fetch("https://raw.githubusercontent.com/emberian/pqtlsn/main/sol/DEVNET.md")
     m = re.search(r"^\| sol-pqtlsn \|.*?([1-9A-HJ-NP-Za-km-z]{32,44})", doc, re.M)
     check("upstream's devnet program is the one we read", bool(m) and m[1] == s["program"], m[1] if m else "not found in DEVNET.md")
@@ -219,6 +243,7 @@ def program():
     """The decoder is for the build that runs: read with another, every number could be wrong."""
     d = json.loads((ROOT / "indexer/deployment.json").read_text())
     revs = {d["rev"], json.loads((ROOT / "indexer/layouts.json").read_text())["rev"]} | wire_commits((ROOT / "indexer/Cargo.toml").read_text(), (ROOT / "Cargo.lock").read_text())
+    revs |= wire_commits((ROOT / "apis/Cargo.toml").read_text(), (ROOT / "apis/Cargo.lock").read_text())
     check("the decoder, its layouts and the deployment are of one commit", len(revs) == 1, revs if len(revs) > 1 else "")
 
     def account(address, **how):
@@ -272,7 +297,9 @@ def advisories():
     strange = sources - {"registry+https://github.com/rust-lang/crates.io-index", "git+https://github.com/emberian/pqtlsn", "https://registry.npmjs.org"}
     check("dependencies come only from crates.io, npm and upstream", not strange, strange or "")
     found = json.loads(fetch("https://api.osv.dev/v1/querybatch", {"queries": [{"package": {"ecosystem": e, "name": n}, "version": v} for e, n, v in q]}))["results"]
-    hits = [f"{n} {v} {x['id']}" for (_, n, v), r in zip(q, found) for x in r.get("vulns", [])]
+    hits = [f"{n} {v} {x['id']}" for (_, n, v), r in zip(q, found) for x in r.get("vulns", []) if (n, v, x["id"]) not in KNOWN]
+    for (n, v, a), why in KNOWN.items():
+        print(f"info  {n} {v} {a}, judged: {why}")
     check(f"no known advisory in {len(q)} dependencies", len(found) == len(q) and not hits, hits or "")
 
 

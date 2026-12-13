@@ -101,6 +101,8 @@ footer { margin: 48px 0 40px; padding-top: 16px; border-top: 1px solid var(--lin
 .badge.o-good { color: var(--mint); }
 .badge.o-warn { color: var(--sand); }
 .badge.o-bad { color: var(--rose); }
+/* A long address wraps anywhere rather than widen the table. */
+.url { display: block; max-width: 320px; font-family: var(--mono); font-size: 12px; word-break: break-all; }
 .reason { display: block; margin-top: 2px; color: var(--ink-faint); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 td.url { font-family: var(--mono); font-size: 13px; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-dim); }
 td.txs { white-space: nowrap; }

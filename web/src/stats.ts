@@ -273,6 +273,46 @@ function draw(s: Stats) {
   bars($("per-day"), s.per_day.map((r) => ({ label: String(r.day), value: num(r.requests), text: fmt(num(r.requests)) })));
 }
 
+/** The API table: the newest weekly run of apis.json, each row beside its result a week before. */
+function drawApis(h: { runs: { upstream: string; started: number; apis: Row[] }[] }) {
+  const runs = h.runs ?? [];
+  const last = runs[runs.length - 1];
+  if (!last) {
+    $("apis-meta").textContent = "no measurement yet";
+    return;
+  }
+  const before = new Map((runs[runs.length - 2]?.apis ?? []).map((r) => [String(r.url), String(r.result)]));
+  const works = last.apis.filter((r) => r.result === "works").length;
+  $("apis-meta").textContent = `${String(last.upstream).slice(0, 7)}, measured ${when(last.started)} UTC: ${works} of ${last.apis.length} work`;
+  const short: Record<string, string> = { TLS_CHACHA20_POLY1305_SHA256: "ChaCha20", TLS_AES_128_GCM_SHA256: "AES-128" };
+  const muted = (t: string) => el("span", { class: "muted" }, t);
+  $("apis-rows").replaceChildren(
+    ...last.apis.map((r) => {
+      const result = String(r.result);
+      const was = before.get(String(r.url));
+      const groups = Array.isArray(r.groups) ? (r.groups as string[]) : [];
+      return el(
+        "tr",
+        {},
+        el("td", {}, String(r.name), el("small", { class: "reason" }, String(r.topic))),
+        el("td", {}, el("span", { class: "url" }, String(r.url)), el("small", { class: "reason" }, `${String(r.pointer)} (${String(r.type)})`)),
+        el("td", {}, el("span", { class: `badge ${result === "works" ? "o-good" : "o-bad"}`, title: result }, result === "works" ? "works" : "does not work"), ...(result === "works" ? [] : [el("small", { class: "reason" }, result)])),
+        el("td", { class: "mono" }, ...(groups.length ? groups.flatMap((g, i) => (i ? [el("br"), g] : [g])) : [muted("none")])),
+        el("td", { class: "mono" }, ...(r.group ? [short[String(r.suite)] ?? String(r.suite), el("small", { class: "reason" }, String(r.group))] : [muted("—")])),
+        el("td", { class: "num" }, r.seconds == null ? muted("—") : fmt(num(r.seconds), 1)),
+        el("td", { class: "num" }, r.bytes == null ? muted("—") : fmt(num(r.bytes))),
+        el("td", {}, was === undefined ? muted("—") : was === result ? muted("same") : was),
+        el("td", {}, el("a", { href: String(r.terms), rel: "noopener noreferrer" }, "terms")),
+      );
+    }),
+  );
+}
+
+fetch(new URL("apis.json", location.href))
+  .then((r) => (r.status === 404 ? { runs: [] } : r.ok ? r.json() : Promise.reject(new Error(`apis.json: HTTP ${r.status}`))))
+  .then(drawApis)
+  .catch((e) => ($("apis-meta").textContent = String(e.message ?? e)));
+
 fetch(new URL("stats.json", location.href))
   .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`stats.json: HTTP ${r.status}`))))
   .then(draw)
