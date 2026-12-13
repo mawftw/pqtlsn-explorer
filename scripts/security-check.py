@@ -12,11 +12,15 @@ It grows with the project: workflows, lock files and published pages are found, 
 `coverage` reports a part of the repository that nobody has thought about here yet. A change that
 adds such a part adds its checks, and its entry in PARTS, in the same commit.
 """
-import base64, hashlib, ipaddress, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import base64, hashlib, importlib.util, ipaddress, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
 import yaml
+
+_spec = importlib.util.spec_from_file_location("privacy", Path(__file__).resolve().parent.parent / ".githooks/privacy.py")
+privacy = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(privacy)
 
 REPO = "mawftw/pqtlsn-explorer"
 OWNER = REPO.split("/")[0]
@@ -249,15 +253,20 @@ def page():
     check("the page read the chain within two days", hours < 48, f"{hours:.0f} h ago")
     check("no transaction left unread", s["pending"] == 0, s["pending"] or "")
     pages = [""] + [f.removeprefix("web/public/") for f in TRACKED if f.startswith("web/public/") and f.endswith(".html")]
+    published = {"stats.json": fetch(f"{SITE}/stats.json"), "apis.json": fetch(f"{SITE}/apis.json")}
     for p in pages:
-        html = fetch(f"{SITE}/{p}")
+        html = published[f"/{p}"] = fetch(f"{SITE}/{p}")
         faults = page_faults(html)
         if p.startswith("archive/"):  # frozen as it was built, when the page still wrote its styles inline
             faults = [x for x in faults if x != "style-src 'self' 'unsafe-inline'"]
         check(f"/{p} loads and runs only our own files", not faults, faults or "")
         for x in Page(html).loads if not faults else []:
-            fetch(urllib.parse.urljoin(f"{SITE}/{p}", x), raw=True)  # raises if it is not there
-    faults = apis_faults(fetch(f"{SITE}/apis.json"), time.time())
+            # raises if it is not there
+            published[x] = fetch(urllib.parse.urljoin(f"{SITE}/{p}", x), raw=True).decode("utf-8", "replace")
+    # Where someone is: only the kind and the file are printed, never the value.
+    found = sorted({f"{kind} in {name}" for name, text in published.items() for kind, _ in privacy.find(text)})
+    check("the site publishes no IP address, Windows user path or coordinates", not found, found or "")
+    faults = apis_faults(published["apis.json"], time.time())
     check("the API table is this week's, measured on a GitHub runner, with no IP address", not faults, faults or "")
     doc = fetch("https://raw.githubusercontent.com/emberian/pqtlsn/main/sol/DEVNET.md")
     m = re.search(r"^\| sol-pqtlsn \|.*?([1-9A-HJ-NP-Za-km-z]{32,44})", doc, re.M)
@@ -309,10 +318,13 @@ def checkout():
     """This checkout: the hooks run, nothing committed holds a secret, every commit is under the public name and new ones are
     dated in UTC."""
     git = lambda *a: subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True).stdout
-    hooks = all(os.access(ROOT / ".githooks" / h, os.X_OK) for h in ("pre-commit", "commit-msg", "pre-push", "scan-secrets.sh", "utc-dates.sh"))
+    hooks = all(os.access(ROOT / ".githooks" / h, os.X_OK) for h in ("pre-commit", "commit-msg", "pre-push", "scan-secrets.sh", "utc-dates.sh", "privacy.py"))
     check("the privacy hooks are on", hooks and git("config", "core.hooksPath").strip() == ".githooks")
-    found = [f for f in TRACKED if not f.endswith(".db") and f != ".githooks/scan-secrets.sh" and subprocess.run([ROOT / ".githooks/scan-secrets.sh", ROOT / f], cwd=ROOT, capture_output=True).returncode]
+    found = [f for f in TRACKED if not f.endswith(".db") and f not in (".githooks/scan-secrets.sh", ".githooks/privacy.py") and subprocess.run([ROOT / ".githooks/scan-secrets.sh", ROOT / f], cwd=ROOT, capture_output=True).returncode]
     check("no secret or personal data in the files", not found, found or "")
+    images = [f for f in TRACKED if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".heif", ".gif"))]
+    meta = [f for f in images if privacy.image_metadata((ROOT / f).read_bytes())]
+    check("no image carries metadata that can hold a place", not meta, meta or "")
     who = {tuple(x.split("\t")) for x in git("log", "--all", "--format=%an%x09%ae%n%cn%x09%ce").splitlines()}
     strange = [x for x in who if x[0] != OWNER or not x[1].endswith(f"+{OWNER}@users.noreply.github.com")]
     check("every commit is under the public name", bool(who) and not strange, f"{len(strange)} other name(s) or address(es)" if strange else "")

@@ -68,7 +68,11 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
 - **No personal data or secrets, ever.** No real names, emails, home paths, addresses, phone numbers,
   government IDs, API keys, tokens, RPC URLs with keys, wallet seeds or Solana keypairs. Keys live in `.env`
   (gitignored) and are read from the environment.
-  - `.githooks/` blocks commits that match these patterns, and scans the commit message too.
+  - `.githooks/` blocks commits that match these patterns, and scans the commit message too. `privacy.py` adds IP
+    addresses (but loopback, any and the documentation ranges), Windows user paths and coordinates; `security-check.py`
+    looks for the same on the published site. Its hostile-input tests: `.githooks/test-privacy.py`.
+  - An image goes in only without metadata (EXIF, XMP, GPS can hold a place): `.githooks/privacy.py --strip FILE`; the
+    pre-commit hook refuses one that has it.
   - Never bypass the hooks with `--no-verify`.
   - On a fresh clone, run `git config core.hooksPath .githooks`. A local, never-committed
     `.git/private-words` file lists extra words to block, one per line.

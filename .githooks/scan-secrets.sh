@@ -27,6 +27,8 @@ found=$(WORDS="$words" perl -ne '
   }
   for my $p (@pat) { if ($_ =~ $p->[1]) { print "$p->[0] (line $.)\n"; last } }
 ' "$input")
+# Where someone is: IP addresses, Windows user folders, coordinates (privacy.py, which says only the kind and line).
+found=$(printf '%s\n%s' "$found" "$(python3 -I "$(dirname "$0")/privacy.py" "$input")" | sed '/^$/d')
 if [ -n "$found" ]; then
   echo "BLOCKED: possible secret or personal data:" >&2
   echo "$found" | sort -u >&2

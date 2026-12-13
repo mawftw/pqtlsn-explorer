@@ -26,6 +26,8 @@ jobs:
         run: cargo test --locked
       - name: The security check notices what it should
         run: scripts/test-security-check.py
+      - name: The privacy hooks find addresses, Windows user paths, places and image metadata
+        run: .githooks/test-privacy.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24

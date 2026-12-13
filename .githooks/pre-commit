@@ -3,4 +3,15 @@
 tmp=$(mktemp)
 git diff --cached -U0 --no-color | grep '^+' | grep -v '^+++' > "$tmp"
 "$(dirname "$0")/scan-secrets.sh" "$tmp"; rc=$?
+# An image can carry a place in its metadata (EXIF GPS, XMP): it is refused until stripped.
+while IFS= read -r -d '' f; do
+  case "$(printf '%s' "$f" | tr 'A-Z' 'a-z')" in
+    *.jpg|*.jpeg|*.png|*.webp|*.tif|*.tiff|*.heic|*.heif|*.gif)
+      git show ":$f" > "$tmp.img"
+      if ! python3 -I "$(dirname "$0")/privacy.py" --image "$tmp.img" > /dev/null; then
+        echo "BLOCKED: $f carries image metadata (it can hold a place): .githooks/privacy.py --strip $f" >&2; rc=1
+      fi
+      rm -f "$tmp.img";;
+  esac
+done < <(git diff --cached --name-only -z --diff-filter=AM)
 rm -f "$tmp"; exit $rc
