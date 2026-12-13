@@ -7,8 +7,9 @@ The current state, what is next, and what is open. What was done before is in gi
 
 ## Now
 
-- The page, https://mawftw.github.io/pqtlsn-explorer/, reads sol-pqtlsn's devnet program `aQTLjz5u…`, built from upstream
-  `1b44a7f` (upstream's `sol/DEVNET.md`; the deploy slot on the chain is 532390894). The decoder is pinned to that commit.
+- The page, https://mawftw.github.io/pqtlsn-explorer/, reads sol-pqtlsn's devnet program `FHrPFENU…` (since 2026-12-13),
+  built from upstream `1b44a7f` (upstream's `sol/DEVNET.md`; the deploy slot on the chain is 532480927). The decoder is
+  pinned to that commit. Its DREGG test mint is `3UMgqvv…`; the one before, `aQTLjz5u…`, was closed and is not archived.
 - Published 2026-12-13, read at 01:45 UTC (run 49052284082): 201 transactions, 32 requests (25 released, 7 expired uncommitted), 8 seats. Two
   releases were missing, both on seat `45ZZ5UEY…`; both requests were reopened and another seat answered.
 - Compared with upstream's explorer the same evening: requests `ELdVQyhV…` (reopened), `hMaJVDnZ…` (pool), `Hqk3UQLk…`
@@ -21,11 +22,10 @@ The current state, what is next, and what is open. What was done before is in gi
 - Phase 3 is published (2026-12-13, run 49058192676, measured 02:50 UTC on a GitHub runner): of 29 public APIs, 16 work
   end to end. 9 completed no probe (Eurostat, Statistics Netherlands, NOAA tides, Energinet, Federal Register, openFDA, GLEIF,
   Crossref, DataCite), 3 probes ran out of their 60 s (USGS, NOAA space weather, UK carbon intensity), and the NIST beacon's
-  notarization came back with no response records after 25 s, though it worked in the trial at 02:08. The list is
+  answer was "not HTTP/1.1": its receipt verified after 25 s with no response bytes in it, though it worked in the trial
+  at 02:08. The list is
   `apis/apis.json`; the next run is the weekly one, Monday 05:07 UTC. Codex reviewed it before publishing; what it found is
   corrected or below.
-- Upstream redeployed devnet after this (`4b7a520`, new ids, a fresh test mint, same `1b44a7f` code): the page still shows the
-  closed `aQTLjz5u…` until we follow `docs/REDEPLOY.md`.
 - The executable on the chain has the SHA-256 that upstream's `sol/DEVNET.md` gives for `1b44a7f` (checked 2026-12-12, and
   by `scripts/security-check.py` from now on).
 

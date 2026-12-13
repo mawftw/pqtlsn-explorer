@@ -54,5 +54,11 @@ before it, read with the old decoder, and stops there with an error, however man
   as the last build's.
 - The steps above, on devnet, from `GV2f…` (`9846e74`) to `aQTLjz5u…` (`1b44a7f`): all 201 transactions read. Four
   requests compared with upstream's explorer (`STATUS.md`).
+- 2026-12-13, from `aQTLjz5u…` to `FHrPFENU…`: the same build (`1b44a7f`, the same SHA-256) at new ids, with a new DREGG
+  test mint (`3UMgqvv…`). Only step 2 had to change. The fixtures stay those of `aQTLjz5u…`: the code is identical, and the
+  new program had 13 transactions, with no pool request, reopening or settlement alone in its transaction. The mint is read
+  from each request, not fixed in our code: the 12 token changes of the new program, worked out again from the raw
+  transactions apart from our code, are the index's, all in `3UMgqvv…` (Token-2022, 6 decimals). Two settled requests
+  have the same outcome, seat and settling slot in upstream's explorer.
 - Not seen on devnet yet: a `Settle` that logs `pqtlsn/unreleased` (both events so far came at a `Reopen`), and a failed
   transaction of this program.
