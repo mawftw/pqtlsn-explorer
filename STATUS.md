@@ -55,8 +55,12 @@ The current state, what is next, and what is open. What was done before is in gi
   all is not listed (its transaction is counted); and if one transaction reads a request, closes it and creates one at
   the same address again, the reading links the new one. Neither has happened on devnet.
 - Phase 5, step 1 is done (2026-12-13): one seat of ours on a local validator, measured alone: `docs/SEAT-REHEARSAL.md`.
-  Step 2 (devnet) runs on a rented server, never on a machine at home: the server was rented on 2026-12-13 and is being
-  set up; nothing serves from it yet.
+  Step 2 (devnet) runs on a rented server, never on a machine at home. The server (rented 2026-12-13) is set up and
+  checked by `security-check.py`'s new `server` part (key-only SSH with no forwarding, only ports 22 and 47910, the seat's
+  keys under a user of their own, the release's binaries); its two services are written and not started. Its payer key
+  `6TmpV1kg…` has its DREGG account (transaction `26fdJb48…`, 2026-12-13). The seat itself is created on the trial day,
+  so that no request names a seat that is not yet serving; nothing serves from it yet.
+- Closed seats are marked closed on the Seats table, with the close's slot and transaction (`2YTP…`, from the next run).
 
 ## How it stays current
 
