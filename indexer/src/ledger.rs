@@ -31,6 +31,13 @@ pub struct Read {
     pub log_cut: bool,
 }
 
+/// Whether the endpoint sent the transaction with all that `read` takes from its record. A node may leave parts of it
+/// out (`null`); read so, the transaction would pass for one that cost, moved and logged nothing.
+pub fn whole(tx: &Value) -> bool {
+    let meta = &tx["meta"];
+    meta.get("err").is_some() && ["logMessages", "innerInstructions", "preBalances", "postBalances", "preTokenBalances", "postTokenBalances"].iter().all(|part| meta[part].is_array())
+}
+
 pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
     let keys = account_keys(tx);
     let meta = &tx["meta"];
@@ -307,6 +314,26 @@ mod tests {
             read(&tx, PROGRAM, &serde_json::from_str(LAYOUTS).unwrap()).ixs[0].name.clone()
         };
         assert_eq!([name(45), name(12), name(200)], ["TDX_BUFFER_POST", "SETTLE", "tag 200"]);
+    }
+
+    /// Each event stands at the instruction that logged it, and a transaction with a part of its record missing is not read.
+    #[test]
+    fn a_real_settlement_s_event_is_its_settle_s() {
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let mut ends = Vec::new();
+        for tx in &reopened() {
+            assert!(whole(tx));
+            let r = read(tx, PROGRAM, &layouts);
+            ends.extend(r.requests.iter().map(|e| (r.ixs[e.pos].name.clone(), e.settled, r.ixs[e.pos].accounts["request"] == json!(e.request))));
+        }
+        assert_eq!(ends, [("OPEN".to_string(), false, true), ("SETTLE".to_string(), true, true)]);
+        let tx = &reopened()[0];
+        for part in ["err", "logMessages", "innerInstructions", "preBalances", "postTokenBalances"] {
+            let mut tx = tx.clone();
+            tx["meta"].as_object_mut().unwrap().remove(part);
+            assert!(!whole(&tx), "{part}");
+        }
+        assert!(!whole(&json!({ "meta": null })));
     }
 
     /// The transactions of one devnet request whose first seat did not release (only the uploads are left out).

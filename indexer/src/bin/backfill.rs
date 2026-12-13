@@ -59,7 +59,7 @@ fn run() -> Res<()> {
     }
     for sig in &older {
         if !read_into(&mut db, &rpc, &program, &layouts, ours, sig)? {
-            return Err(format!("{sig}: not returned by the endpoint; run again to finish reading an older index's transactions"));
+            return Err(format!("{sig}: not returned whole by the endpoint; run again to finish reading an older index's transactions"));
         }
     }
 
@@ -126,12 +126,12 @@ fn run() -> Res<()> {
 fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &Value, ours: Option<u64>, sig: &str) -> Res<bool> {
     let tx = call(rpc, "getTransaction", json!([sig, { "encoding": "json", "commitment": "finalized", "maxSupportedTransactionVersion": 1 }]))?;
     std::thread::sleep(PAUSE);
-    if tx.is_null() {
+    if !ledger::whole(&tx) {
         // It may be the upgrade itself: go past it only while the chain still runs our build.
         if ours.is_some() && deploy::deploy_slot(rpc, program)? != ours {
             return Err(format!("{sig}: not returned by the endpoint, and {program} was deployed again, extended or closed since: run again later"));
         }
-        eprintln!("{sig}: not returned by the endpoint; read again next run");
+        eprintln!("{sig}: not returned whole by the endpoint; read again next run");
         db::add_pending(db, sig)?;
         return Ok(false);
     }

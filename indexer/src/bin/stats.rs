@@ -87,12 +87,12 @@ attempt AS (
 -- How it ended, as the program logged it (`pqtlsn/request`): at its conclusion, and again when it settled. The state
 -- is the same in both; where a node cut the settlement's log, the conclusion's still tells.
 ended AS (
-    SELECT request, outcome, reason FROM (
-        SELECT s.request, e.state, e.code, ROW_NUMBER() OVER (PARTITION BY s.request ORDER BY s.n DESC) AS last
-        FROM steps s JOIN request_event e ON e.tx = s.tx AND e.pos = s.pos)
+    SELECT request, outcome, reason, tx AS end_tx FROM (
+        SELECT s.request, s.tx, e.state, e.code, ROW_NUMBER() OVER (PARTITION BY s.request ORDER BY s.n DESC) AS last
+        FROM steps s JOIN request_event e ON e.tx = s.tx AND e.pos = s.pos AND e.request = s.address)
     JOIN words USING (state, code) WHERE last = 1
 )
-SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat, COALESCE(committed, 0) AS committed, reason,
+SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat, COALESCE(committed, 0) AS committed, reason, end_tx,
        CASE WHEN outcome IS NOT NULL THEN outcome
             WHEN NOT settled THEN 'not settled yet'
             -- A node keeps a transaction's log only up to a length, and anyone may settle beside noisy instructions.
@@ -117,10 +117,12 @@ fn words(state: u8, code: u32, layouts: &Value) -> (&'static str, Option<String>
             let why = match code {
                 rq::INCOMPLETE => "INCOMPLETE".into(),
                 0x100..=0x1ff => name("tls_faults", code - 0x100),
-                0x200..=0x3ff => format!("TLS alert {}", code & 0xff),
+                // `ALERT | level << 8 | description`: 2 is a fatal alert, 1 a warning; a level is any byte the server sent.
+                0x200..=0x2ff => format!("fatal TLS alert {}", code & 0xff),
+                0x300..=0x3ff => format!("TLS alert {}, a warning", code & 0xff),
                 _ => format!("code {code}"),
             };
-            ("no answer: the records carry no whole HTTP response", Some(why))
+            ("no answer: the records carry fewer whole HTTP responses than it asked for", Some(why))
         }
         rq::FAULTED => ("faulted: the prover committed a response its own check refuses", Some(format!("{}, record {}", name("faulted", code & 0xff), code >> 8))),
         rq::SEALED => ("sealed: only the request's recipient can read the response", None),
@@ -153,14 +155,16 @@ FROM req WHERE created IS NOT NULL GROUP BY 1 ORDER BY 1
 const OUTCOMES: &str = "SELECT outcome, COUNT(*) AS requests FROM req GROUP BY 1 ORDER BY 2 DESC, 1";
 
 /// The newest requests, each with what is needed to check it: its terms (where the wire crate
-/// decodes them), and the transactions that created and settled it.
+/// decodes them), and the transactions that created and settled it, with the one whose log tells how it ended
+/// where that is not the settlement.
 const REQUEST_LIST: &str = "
 SELECT r.address AS request, r.created, r.outcome, r.reason, r.seat,
        json_extract(r.fields, '$.url') AS url, json_extract(r.fields, '$.mode') AS mode,
        json_extract(r.fields, '$.prover_fee') AS prover_fee, json_extract(r.fields, '$.seat_fee') AS seat_fee,
        (SELECT decimals FROM token_change c WHERE c.mint = r.mint LIMIT 1) AS decimals,
        (SELECT signature FROM tx WHERE id = r.create_tx) AS create_signature,
-       (SELECT signature FROM tx WHERE id = r.settle_tx) AS settle_signature
+       (SELECT signature FROM tx WHERE id = r.settle_tx) AS settle_signature,
+       (SELECT signature FROM tx WHERE id = r.end_tx AND id IS NOT r.settle_tx) AS end_signature
 FROM req r ORDER BY r.created IS NULL, r.created DESC, r.create_n DESC LIMIT 200
 ";
 
@@ -340,7 +344,12 @@ fn main() {
 fn run() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = args.iter().position(|a| a == "--db").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "index.db".into());
-    let (summary, sections) = compute(&db::open(&path)?)?;
+    let db = db::open(&path)?;
+    let older = db::to_reread(&db)?.len();
+    if older > 0 {
+        return Err(format!("{older} transactions are as an older version of this index kept them: run `backfill` first"));
+    }
+    let (summary, sections) = compute(&db)?;
 
     if args.iter().any(|a| a == "--json") {
         let mut out = Map::new();
@@ -686,6 +695,8 @@ mod tests {
         assert_eq!(seats, [("45ZZ5UEYGKhFL3dXVvCVZyUBBGtKzpfnsNwJCiEkgCuR", json!(1), json!(0)), ("4v8NQk8sTnjFBDBncGNHsPL9TaWpNFaXR9e6fRbeZCnY", json!(1), json!(1))]);
         let outcomes: Vec<_> = section(&s, "requests").iter().map(|r| r["outcome"].as_str().unwrap()).collect();
         assert_eq!(outcomes, ["fulfilled: the server's response answered every query"]);
+        // Its settlement's log says so, and that transaction has its link already.
+        assert_eq!(section(&s, "requests")[0]["end_signature"], Value::Null);
         // What the request offered its seat, and the builders' twentieth on top; its requester proved it, so no prover's fee.
         let fee = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
         assert_eq!((fee("seat owner"), fee("builder"), fee("prover")), (Some(json!(67_000_000)), Some(json!(3_350_000)), None));
@@ -719,6 +730,9 @@ mod tests {
         assert_eq!(end("B"), ("expired: no committed response".into(), None));
         assert_eq!(end("C"), ("not settled yet".into(), None));
         assert_eq!(end("D"), ("unanswered: the server answered, but not the question asked".into(), Some("TargetTypeMismatch".into())));
+        // The link goes to the log that tells: D's conclusion, not its settlement.
+        let told = |r: &str| section(&s, "requests").iter().find(|x| x["request"] == json!(r)).unwrap()["end_signature"].clone();
+        assert_eq!((told("D"), told("E")), (json!("c10"), Value::Null));
         assert_eq!(end("E"), ("released: outcome not known (log cut)".into(), None));
         assert_eq!(summary["cut_logs"], json!(4));
     }
@@ -749,7 +763,8 @@ mod tests {
         assert_eq!(w(rq::UNANSWERED, 99), "unanswered (code 99)");
         assert_eq!(w(rq::NO_ANSWER, 0x107), "no answer (TRUNCATED)");
         assert_eq!(w(rq::NO_ANSWER, rq::INCOMPLETE), "no answer (INCOMPLETE)");
-        assert_eq!(w(rq::NO_ANSWER, 0x200 | 2 << 8 | 40), "no answer (TLS alert 40)");
+        assert_eq!(w(rq::NO_ANSWER, 0x200 | 2 << 8 | 40), "no answer (fatal TLS alert 40)");
+        assert_eq!(w(rq::NO_ANSWER, 0x200 | 1 << 8 | 40), "no answer (TLS alert 40, a warning)");
         assert_eq!(w(rq::FAULTED, 3 << 8 | 1), "faulted (BAD_TAG, record 3)");
         assert_eq!(w(rq::SEALED, 0), "sealed");
         assert_eq!(w(rq::RELEASED, 0), "released");

@@ -306,7 +306,7 @@ mod tests {
     }
 
     /// An index from before the columns and events added since: it opens, its transactions are read again once, and each
-    /// takes its own place, with nothing of what was kept before left beside it.
+    /// takes its own place (also one that already had its position, as the version before this one kept it), with nothing of what was kept before left beside it.
     #[test]
     fn an_older_index_reads_its_transactions_again_once() {
         let path = std::env::temp_dir().join(format!("pqtlsn-explorer-old-{}.db", std::process::id()));
@@ -319,7 +319,8 @@ mod tests {
         for sig in ["S1", "S2"] {
             add_tx(&mut db, &tx(sig, None), &[ix(None), ix(None)], &moved(), &missed(), &event()).unwrap();
         }
-        db.execute_batch("ALTER TABLE tx DROP COLUMN log_cut; ALTER TABLE tx DROP COLUMN position; ALTER TABLE tx DROP COLUMN version; ALTER TABLE ix DROP COLUMN units; ALTER TABLE ix DROP COLUMN fields").unwrap();
+        db.execute_batch("ALTER TABLE tx DROP COLUMN version; DROP TABLE request_event; UPDATE tx SET position = 5 WHERE signature = 'S1';
+             ALTER TABLE tx DROP COLUMN log_cut; ALTER TABLE ix DROP COLUMN units; ALTER TABLE ix DROP COLUMN fields").unwrap();
         drop(db);
         let mut db = open(path).unwrap();
         assert_eq!(to_reread(&db).unwrap(), ["S1", "S2"]);

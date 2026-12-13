@@ -75,12 +75,12 @@ function ending(outcome: string): { label: string; tone: string } {
 
 /** The steps that only an attested seat takes (one in a machine whose state Intel's hardware attests to), in plain words. */
 const STEP_NOTE: Record<string, string> = {
-  POST_TDX_CA: "attested seat: keeps an Intel certificate on the chain",
+  POST_TDX_CA: "attested seat: keeps the key of an Intel certificate on the chain",
   POST_TDX_CRL: "attested seat: keeps Intel's list of revoked certificates",
-  POST_TDX_TCB_INFO: "attested seat: keeps Intel's list of platform versions it trusts",
-  POST_TDX_QE_IDENTITY: "attested seat: keeps the identity of Intel's signing enclave",
+  POST_TDX_TCB_INFO: "attested seat: keeps Intel's ratings of its platform's versions",
+  POST_TDX_QE_IDENTITY: "attested seat: keeps what identifies Intel's quoting enclave, which signs the machines' proofs",
   REGISTER_ATTESTED_SEAT: "attested seat: checks the machine's proof and records it, or renews it",
-  CLOSE_ATTESTATION: "attested seat: removes the record of a seat that is gone",
+  CLOSE_ATTESTATION: "attested seat: removes the record of a seat that closed or expired",
   TDX_BUFFER_WRITE: "attested seat: uploads a part of an Intel document too large for one transaction",
   TDX_BUFFER_POST: "attested seat: checks an uploaded document's signature, a part in each transaction",
   TDX_BUFFER_CLOSE: "attested seat: discards an uploaded document",
@@ -130,7 +130,7 @@ function draw(s: Stats) {
         r.url == null ? el("td", { class: "muted" }, "older layout") : el("td", { class: "url", title: String(r.url) }, String(r.url).replace(/^https:\/\//, "")),
         el("td", {}, el("span", { class: `badge ${tone ? `o-${tone}` : "muted"}`, title: String(r.outcome) }, label), ...(r.reason ? [el("small", { class: "reason" }, String(r.reason))] : [])),
         el("td", { class: "num value" }, fee),
-        el("td", { class: "txs" }, txLink(r.create_signature, "created"), " ", txLink(r.settle_signature, "settled")),
+        el("td", { class: "txs" }, txLink(r.create_signature, "created"), " ", ...(r.end_signature ? [txLink(r.end_signature, "concluded"), " "] : []), txLink(r.settle_signature, "settled")),
       );
     }),
   );

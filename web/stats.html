@@ -37,7 +37,7 @@
         As the program logged it (its <code>pqtlsn/request</code> event), in the words of upstream's explorer. A prover
         commits the server's response on-chain, a seat releases the key, and anyone may then open the response: the program
         reads it and concludes. <b>Fulfilled</b>: it answered what was asked. <b>Unanswered</b>: the server answered, but
-        not that. <b>No answer</b>: there was no whole HTTP response to read. <b>Faulted</b>: the prover committed a response
+        not that. <b>No answer</b>: there were fewer whole HTTP responses than it asked for. <b>Faulted</b>: the prover committed a response
         that its own check refuses. <b>Sealed</b>: only the one it was sealed for can read it. <b>Expired</b>: it ended before
         any release. Where the node cut the log short, the page says that the outcome is not known.
       </p>

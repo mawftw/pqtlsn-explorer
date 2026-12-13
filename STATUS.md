@@ -29,8 +29,9 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 
 ## Known limits
 
-- How a request concluded is what the program logged (`pqtlsn/request`), not our own opening of its response. The first
-  answer is kept in the index (`request_event.value`), not shown.
+- How a request concluded is what the program logged (`pqtlsn/request`), not our own opening of its response. The index
+  keeps of it the state, the code, the request, the seat, the prover and the first answer (not shown), and leaves out the
+  response count, the kind of the answer and the commitments.
 - Two requests at one address are told apart by the `CloseRequest` between them. While that transaction is still `pending`
   they show as one.
 - An attested seat's instructions are named, but their accounts are not (`account_0`, ...): the wire crate's generated lists
@@ -39,7 +40,8 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
   same transaction is left out of the fees; a cost shared by several requests is split evenly between them. The fees table
   trusts that the parties of a settlement send each other nothing else in that transaction.
 - An uploaded buffer that no request took is in no request's costs.
-- `backfill` stops paging at the first signature it has. A hole left before the `pending` table existed would not be
+- `backfill` stops paging at the first page with a signature it has. It does not start while the endpoint lacks a
+  transaction that an older version of the index kept and that must be read again. A hole left before the `pending` table existed would not be
   found; the check would be to compare the endpoint's signature count with `tx`.
 - `watch` keeps only the first of two changes of one account in one slot, and subscribes at `confirmed` without handling
   forks. The page does not use it.
