@@ -26,7 +26,10 @@ The current state, what is next, and what is open. What was done before is in gi
   at 02:08. The list is
   `apis/apis.json`; the next run is the weekly one, Monday 05:07 UTC. Codex reviewed it before publishing; what it found is
   corrected or below.
-- The executable on the chain has the SHA-256 that upstream's `sol/DEVNET.md` gives for `1b44a7f` (checked 2026-12-12, and
+- The executable of `FHrPFENU…` on the chain has SHA-256 `6b4de30e…` (2026-12-13), which we have not matched to a build of
+  `1b44a7f`. Our `1b44a7f` decoder read all of its transactions and refused none (it checks each account's 8-byte magic);
+  `security-check.py` reports it until a build is matched.
+- The executable on the chain had the SHA-256 that upstream's `sol/DEVNET.md` gives for `1b44a7f` (checked 2026-12-12, and
   by `scripts/security-check.py` from now on).
 
 ## How it stays current
