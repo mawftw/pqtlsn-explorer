@@ -14,6 +14,8 @@ interface Stats {
   pool: Row[];
   costs: Row[];
   steps: Row[];
+  // Only where `stats` was given an archived deployment's index.
+  across?: Row[];
 }
 
 const CLUSTER = "devnet";
@@ -199,6 +201,24 @@ function draw(s: Stats) {
         el("td", { class: "wide" }, rate(rel, answered)),
       );
     }),
+  );
+
+  // Each key's count and first transaction in one deployment.
+  const created = (n: Row[string], role: Row[string], sig: Row[string]) => {
+    const what = role === "seat owner" ? (num(n) === 1 ? "seat" : "seats") : num(n) === 1 ? "request" : "requests";
+    return el("td", {}, `${fmt(num(n))} ${what}, first `, txLink(sig, "created"));
+  };
+  const across = s.across ?? [];
+  $("across-part").hidden = across.length === 0 || !sum.archive;
+  if (sum.archive) {
+    const a = String(sum.archive);
+    $("across-archive").replaceChildren(`${a.slice(0, 5)}…`);
+    $("across-archive").setAttribute("href", `archive/${encodeURIComponent(a)}/`);
+  }
+  $("across").replaceChildren(
+    ...across.map((r) =>
+      el("tr", {}, el("td", {}, String(r.role)), el("td", {}, addr(r.who)), created(r.archived_count, r.role, r.archived_signature), created(r.count, r.role, r.signature)),
+    ),
   );
 
   $("costs").replaceChildren(

@@ -158,7 +158,9 @@ jobs:
       - name: Write stats.json
         run: |
           mkdir -p web/public
-          cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json > web/public/stats.json
+          # With the one archived deployment, for the keys seen in both.
+          cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json \
+            --archive web/public/archive/6XuB9BsdVnwpGC8d8RdfE9yJ5n3ersiJExCHZDhQd55u/index.db > web/public/stats.json
       - name: This week's API table
         if: needs.apis.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

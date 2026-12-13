@@ -1,14 +1,15 @@
 //! What the index says about the program: request volume, how requests ended, how reliable each
 //! seat is, the fees settlements paid, and what a request cost each party.
 //!
-//!   stats [--db FILE] [--json]
+//!   stats [--db FILE] [--archive FILE] [--json]
 //!
 //! Reads only the index (`backfill` and `watch` fill it); asks no RPC node. With `--json`, prints
-//! the same numbers as one JSON object (what the stats page reads) instead of text.
+//! the same numbers as one JSON object (what the stats page reads) instead of text. With `--archive`, the
+//! index of an earlier deployment, it also lists the seat owners and requesters seen in both.
 
 use pqtlsn_explorer_indexer::{db, ledger::LAYOUTS, prover_pay, rpc::Res};
 use pqtlsn_sol_wire::account::request as rq;
-use rusqlite::{params, types::ValueRef, Connection};
+use rusqlite::{params, types::ValueRef, Connection, OpenFlags};
 use serde_json::{json, Map, Value};
 
 /// Every instruction of a request, failed ones too, in the order the chain ran them (`n`). An address can be used
@@ -295,6 +296,20 @@ FROM owners o LEFT JOIN answered a ON a.seat = o.seat
 GROUP BY o.owner ORDER BY 2 DESC, 4 DESC, 1
 ";
 
+/// The keys that created seats (their owners) or requests (their requesters) in one deployment, from successful
+/// instructions: how many each created, and the transaction of its first, the record on the ledger. The same query reads
+/// the index of the program we follow and an archived one.
+const MEMBERS: &str = "
+SELECT role, who, COUNT(DISTINCT what) AS n, MAX(CASE WHEN first = 1 THEN signature END) AS signature FROM (
+    SELECT *, ROW_NUMBER() OVER (PARTITION BY role, who ORDER BY slot, tx, pos) AS first FROM (
+        SELECT 'seat owner' AS role, json_extract(i.accounts, '$.owner') AS who, i.seat AS what, t.signature, t.slot, t.id AS tx, i.pos
+        FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'CREATE_SEAT'
+        UNION ALL
+        SELECT 'requester', json_extract(i.accounts, '$.requester'), i.tx || ':' || i.pos, t.signature, t.slot, t.id, i.pos
+        FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name = 'CREATE_REQUEST'))
+WHERE who IS NOT NULL GROUP BY role, who
+";
+
 /// Each seat's last 30 days (counted back from the newest transaction), by the day it released or was
 /// logged as not having released: how many requests it released, and how many it did not.
 const SEAT_DAYS: &str = "
@@ -414,7 +429,13 @@ fn run() -> Res<()> {
     if older > 0 {
         return Err(format!("{older} transactions are as an older version of this index kept them: run `backfill` first"));
     }
-    let (summary, sections) = compute(&db)?;
+    let (mut summary, mut sections) = compute(&db)?;
+    if let Some(i) = args.iter().position(|a| a == "--archive") {
+        let path = args.get(i + 1).ok_or("--archive needs the archived index's path")?;
+        let (program, rows) = across(&db, path)?;
+        summary.insert("archive".into(), json!(program));
+        sections.push(("across", rows));
+    }
 
     if args.iter().any(|a| a == "--json") {
         let mut out = Map::new();
@@ -444,6 +465,7 @@ fn run() -> Res<()> {
             "provers" => println!("Provers (the COMMIT's submitter): requests, asked itself, released, prover fee offered and paid, and per request the SOL it spent"),
             "pool" => println!("Answered for others (newest 200): fee offered and paid, bond, and what it took on the chain"),
             "costs" => println!("What a request cost each party in SOL (average per request the party took part in)"),
+            "across" => println!("Seen in the archived deployment {} too: role, created there (first transaction), created here (first transaction)", text(&s("archive"))),
             _ => println!("Compute units per step"),
         }
         if r.is_empty() {
@@ -514,6 +536,15 @@ fn run() -> Res<()> {
                     num(&g("net_lamports")) / 1e9,
                     num(&g("compute_units"))
                 ),
+                "across" => println!(
+                    "  {:<10}  {}  {} ({})  {} ({})",
+                    text(&g("role")),
+                    text(&g("who")),
+                    int(&g("archived_count")),
+                    text(&g("archived_signature")),
+                    int(&g("count")),
+                    text(&g("signature"))
+                ),
                 _ => println!("  {:<16} {:>4}x  {:>8.0} compute units", text(&g("step")), int(&g("count")), num(&g("compute_units"))),
             }
         }
@@ -548,6 +579,46 @@ fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)
         sections.push((name, rows(db, sql)?));
     }
     Ok((summary, sections))
+}
+
+/// The seat owners and requesters of an archived deployment's index (`path`, opened read-only) that took the same part in
+/// the program `db` follows, each with how many it created and its first record in both; and the archived program's id.
+/// The archive is one other program's index of this project's making: anything else is refused, not read in part.
+fn across(db: &Connection, path: &str) -> Res<(String, Rows)> {
+    let old = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("{path}: {e}"))?;
+    let programs = |c: &Connection| -> Res<Vec<String>> {
+        let mut q = c.prepare("SELECT DISTINCT program FROM tx").map_err(|e| format!("{path}: {e}"))?;
+        let list = q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| format!("{path}: {e}"));
+        list
+    };
+    let program = match programs(&old)?.as_slice() {
+        [p] if is_key(p, 32) => p.clone(),
+        other => return Err(format!("{path}: the archive must hold the transactions of one program, by its key: it holds {} program ids", other.len())),
+    };
+    if programs(db)?.contains(&program) {
+        return Err(format!("{path}: the archive is of {program}, the program read here"));
+    }
+    db.execute_batch("DROP TABLE IF EXISTS temp.archived; CREATE TEMP TABLE archived (role, who, n, signature)").map_err(|e| e.to_string())?;
+    let mut q = old.prepare(MEMBERS).map_err(|e| format!("{path}: {e}"))?;
+    let mut r = q.query([]).map_err(|e| format!("{path}: {e}"))?;
+    while let Some(row) = r.next().map_err(|e| format!("{path}: {e}"))? {
+        let field = |i| -> Res<String> { row.get(i).map_err(|e| format!("{path}: {e}")) };
+        let (role, who, n, signature) = (field(0)?, field(1)?, row.get::<_, i64>(2).map_err(|e| e.to_string())?, field(3)?);
+        if !is_key(&who, 32) || !is_key(&signature, 64) {
+            return Err(format!("{path}: a {role} row that is not a key and a signature"));
+        }
+        db.execute("INSERT INTO archived VALUES (?1, ?2, ?3, ?4)", params![role, who, n, signature]).map_err(|e| e.to_string())?;
+    }
+    let rows = rows(db, &format!("
+        WITH here AS ({MEMBERS})
+        SELECT a.role, a.who, a.n AS archived_count, a.signature AS archived_signature, here.n AS count, here.signature
+        FROM archived a JOIN here USING (role, who) ORDER BY a.role = 'requester', a.who"))?;
+    Ok((program, rows))
+}
+
+/// Whether `s` is base58 for exactly `bytes` bytes: a key (32) or a transaction's signature (64).
+fn is_key(s: &str, bytes: usize) -> bool {
+    bs58::decode(s).into_vec().is_ok_and(|v| v.len() == bytes)
 }
 
 /// PAY: what each pool request's end pays its prover, and the bond it took, by upstream's own rule (`prover_pay`).
@@ -1425,5 +1496,94 @@ mod tests {
         let (_, s) = compute(&db).unwrap();
         assert_eq!(section(&s, "requests").len(), 3);
         assert_eq!(section(&s, "provers").len(), 1);
+    }
+
+    /// A key or signature as base58: `n` repeated over `bytes` bytes.
+    fn key(n: u8, bytes: usize) -> String {
+        bs58::encode(vec![n; bytes]).into_string()
+    }
+
+    /// One transaction of `program` at `slot`, holding one instruction with the given accounts, under the signature `key(slot, 64)`.
+    fn put(db: &mut Connection, program: &str, slot: u8, ok: bool, name: &str, accounts: &[(&str, String)]) {
+        let sig = key(slot, 64);
+        let t = Tx { signature: &sig, program, slot: slot.into(), block_time: Some(86_400), ok, payer: "payer", fee: 5000, compute_units: None, payer_delta: -5000, log_cut: false, position: Some(0) };
+        let ix = Ix { name: name.into(), tag: 0, accounts: accounts.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None, units: None };
+        add_tx(db, &t, &[ix], &[], &[], &[], &[]).unwrap();
+    }
+
+    /// A file of its own for an archived index, made by `fill` and left out of WAL mode as the published one is.
+    fn archive(name: &str, fill: impl FnOnce(&mut Connection)) -> String {
+        let path = std::env::temp_dir().join(format!("pqtlsn-explorer-{}-{name}.db", std::process::id()));
+        let path = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        let mut old = db::open(&path).unwrap();
+        fill(&mut old);
+        old.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        path
+    }
+
+    /// An owner or requester seen in both deployments gets one row with its first record in each; a key seen in one, a key
+    /// that took another part in the other, and a failed creation do not. The archive is read, never written.
+    #[test]
+    fn keys_seen_in_both_deployments_link_their_first_record_in_each() {
+        let (old_program, program) = (key(1, 32), key(2, 32));
+        let (o1, o2, o3, r1) = (key(11, 32), key(12, 32), key(13, 32), key(14, 32));
+        let path = archive("both", |old| {
+            put(old, &old_program, 3, true, "CREATE_SEAT", &[("owner", o1.clone()), ("seat", key(31, 32))]);
+            put(old, &old_program, 4, true, "CREATE_SEAT", &[("owner", o1.clone()), ("seat", key(32, 32))]);
+            put(old, &old_program, 5, true, "CREATE_SEAT", &[("owner", o2.clone()), ("seat", key(33, 32))]);
+            // Anyone can send a creation that fails, naming any key.
+            put(old, &old_program, 6, false, "CREATE_SEAT", &[("owner", o3.clone()), ("seat", key(34, 32))]);
+            for slot in [7, 8] {
+                put(old, &old_program, slot, true, "CREATE_REQUEST", &[("requester", r1.clone()), ("request", key(40 + slot, 32))]);
+            }
+        });
+        let before = std::fs::read(&path).unwrap();
+        let mut db = db::open(":memory:").unwrap();
+        put(&mut db, &program, 20, true, "CREATE_SEAT", &[("owner", o1.clone()), ("seat", key(35, 32))]);
+        put(&mut db, &program, 21, true, "CREATE_SEAT", &[("owner", o3.clone()), ("seat", key(36, 32))]);
+        // o2 owned a seat there and asks a request here: another part.
+        put(&mut db, &program, 22, true, "CREATE_REQUEST", &[("requester", o2.clone()), ("request", key(50, 32))]);
+        put(&mut db, &program, 23, true, "CREATE_REQUEST", &[("requester", r1.clone()), ("request", key(51, 32))]);
+        put(&mut db, &program, 24, true, "CREATE_REQUEST", &[("requester", r1.clone()), ("request", key(51, 32))]);
+
+        let (archived, rows) = across(&db, &path).unwrap();
+        assert_eq!(archived, old_program);
+        let got: Vec<_> = rows.iter().map(|r| (r["role"].clone(), r["who"].clone(), r["archived_count"].clone(), r["archived_signature"].clone(), r["count"].clone(), r["signature"].clone())).collect();
+        assert_eq!(got, [
+            (json!("seat owner"), json!(o1), json!(2), json!(key(3, 64)), json!(1), json!(key(20, 64))),
+            // A request's address used again is a request of its own.
+            (json!("requester"), json!(r1), json!(2), json!(key(7, 64)), json!(2), json!(key(23, 64))),
+        ]);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The archive is one other program's index of ours, or it is refused whole: missing, not a database, not an index, of the
+    /// program read here, of two programs, or holding a key that is not one.
+    #[test]
+    fn an_archive_that_is_not_another_program_s_index_is_refused() {
+        let (old_program, program) = (key(1, 32), key(2, 32));
+        let mut db = db::open(":memory:").unwrap();
+        put(&mut db, &program, 20, true, "CREATE_SEAT", &[("owner", key(11, 32)), ("seat", key(35, 32))]);
+        let missing = std::env::temp_dir().join(format!("pqtlsn-explorer-{}-missing.db", std::process::id()));
+        assert!(across(&db, missing.to_str().unwrap()).is_err());
+        assert!(!missing.exists());
+
+        let garbage = archive("garbage", |_| {});
+        std::fs::write(&garbage, b"not a database at all, <script>alert(1)</script>").unwrap();
+        let empty = archive("empty", |old| old.execute_batch("DROP TABLE ix; DROP TABLE tx").unwrap());
+        let same = archive("same", |old| put(old, &program, 3, true, "CREATE_SEAT", &[("owner", key(11, 32)), ("seat", key(31, 32))]));
+        let two = archive("two", |old| {
+            put(old, &old_program, 3, true, "CREATE_SEAT", &[("owner", key(11, 32)), ("seat", key(31, 32))]);
+            put(old, &key(3, 32), 4, true, "CREATE_SEAT", &[("owner", key(11, 32)), ("seat", key(32, 32))]);
+        });
+        let not_a_key = archive("not-a-key", |old| put(old, &old_program, 3, true, "CREATE_SEAT", &[("owner", "<img src=x onerror=alert(1)>".into()), ("seat", key(31, 32))]));
+        let short_key = archive("short-key", |old| put(old, &old_program, 3, true, "CREATE_SEAT", &[("owner", key(11, 31)), ("seat", key(31, 32))]));
+        let program_not_a_key = archive("program", |old| put(old, "javascript:alert(1)", 3, true, "CREATE_SEAT", &[("owner", key(11, 32)), ("seat", key(31, 32))]));
+        for path in [garbage, empty, same, two, not_a_key, short_key, program_not_a_key] {
+            assert!(across(&db, &path).is_err(), "{path} was read");
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 }

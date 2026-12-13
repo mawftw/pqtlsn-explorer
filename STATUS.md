@@ -16,6 +16,9 @@ The current state, what is next, and what is open. What was done before is in gi
 - Compared with upstream's explorer the same evening: requests `ELdVQyhV…` (reopened), `hMaJVDnZ…` (pool), `Hqk3UQLk…`
   and `9j1ENHH8…` (expired) have the same seat, fees, outcome and settling transaction in both.
 - An earlier deployment, `6XuB9…`, stays published as it was, with its index. No more are archived (2026-12-12).
+  Plan 4.3 (2026-12-13): the page lists the keys that created seats or requests in both it and the current program,
+  with the first transaction in each: two seat owners and one requester so far, the counts checked with `sqlite3` on both
+  indexes apart from our code. The table has not been looked at in a browser yet; the next published run shows it.
 - Plan: phase 1 is done but for 1.3's seven-day check (to 2026-12-19); Codex reviewed it on 2026-12-12 and what it found
   right is corrected. 4.1 is done (2026-12-13): the index keeps the program's request events, and the page says how each
   request concluded. On devnet so far 22 fulfilled, 1 unanswered, 1 without an answer, 1 sealed, 7 expired; the same

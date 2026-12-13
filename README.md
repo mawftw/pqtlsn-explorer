@@ -31,7 +31,8 @@ cargo run --release -p pqtlsn-explorer-indexer --bin stats -- --db .local/devnet
 ```
 
 `stats --json > web/public/stats.json` writes the same numbers for the stats page (`web/stats.html`, served by
-`npm run dev` at http://localhost:5173/stats.html). `.github/workflows/stats.yml` runs `backfill` and `stats` on
+`npm run dev` at http://localhost:5173/stats.html). With `--archive web/public/archive/<id>/index.db` it also lists the seat
+owners and requesters seen in that earlier deployment too, with their first transaction in each. `.github/workflows/stats.yml` runs `backfill` and `stats` on
 GitHub Actions and publishes that page to GitHub Pages, so it needs no machine of ours to stay current. The index itself is
 published beside the page as open data (`index.db`, SQLite, with its SHA-256 in `index.db.sha256`), and is where a run starts if the Actions cache is
 gone.
