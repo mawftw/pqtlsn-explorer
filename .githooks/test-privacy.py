@@ -31,7 +31,7 @@ for t in [v4, f"was {v4}.", f"{v4}:443", f"http://{v4}/x", f"({v4})", "0" + v4.r
           v6, v6.upper(), f"[{v6}]:8080", "fe80" + c * 2 + "1%eth0", c * 2 + "ffff" + c + v4, "x " + v6 + " y"]:
     expect("ip", t, ["ip address"])
 # Set aside or not addresses: not found.
-for t in ["127.0.0.1", "0.0.0.0:47910", "::1", "192.0.2.17", "198.51.100.1", "203.0.113.250", "2001:db8::5",
+for t in ["127.0.0.1", d.join("0" * 4) + ":47910", "::1", "192.0.2.17", "198.51.100.1", "203.0.113.250", "2001:db8::5",
           "v1.2.3.4x", "1.2.3", "requests/2.32.3/json", "1.2.3.4.5", "999.1.1.1", "std::net::IpAddr", "Self::new",
           "dead::beef", "12:34:56", "aa:bb:cc:dd:ee:ff", "10.1038/nature12373", "slot 532480927"]:
     expect("not ip", t, [])
@@ -96,6 +96,27 @@ with tempfile.TemporaryDirectory() as tmp:
     run("add", "b.txt")
     if subprocess.run(["git", "commit", "-qm", "text"], cwd=tmp, env=env, capture_output=True).returncode == 0:
         failures.append("pre-commit let an IP address in")
+
+# Private words: in this repository's .git, and in the .git of the repository the hooks belong to (a work clone that
+# borrows them). Matched without regard to case, Turkish letters included. The word is made up.
+word = "Zar" + "növağa"
+with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as clone:
+    import shutil
+    shutil.copytree(HERE, Path(home, ".githooks"), ignore=shutil.ignore_patterns("__pycache__"))
+    for d in (home, clone):
+        subprocess.run(["git", "init", "-q"], cwd=d)
+    Path(home, ".git", "private-words").write_text(word + "\n")
+    subprocess.run(["git", "config", "core.hooksPath", str(Path(home, ".githooks"))], cwd=clone)
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.org", TZ="UTC")
+    for i, text in enumerate([f"we met in {word}", f"we met in {word.upper()}", "nothing here"]):
+        Path(clone, f"{i}.txt").write_text(text + "\n")
+        subprocess.run(["git", "add", f"{i}.txt"], cwd=clone)
+        ok = subprocess.run(["git", "commit", "-qm", f"t{i}"], cwd=clone, env=env, capture_output=True).returncode == 0
+        if ok != (text == "nothing here"):
+            failures.append(f"private word in a borrowing clone: {text!r} {'let in' if ok else 'refused'}")
+        if not ok:
+            subprocess.run(["git", "rm", "-q", "--cached", f"{i}.txt"], cwd=clone)
 
 print("\n".join(failures) or "all found")
 sys.exit(1 if failures else 0)

@@ -13,7 +13,7 @@ import re
 import sys
 
 # Addresses that name no one: loopback, any, and the ranges set aside for documentation (RFC 5737, RFC 3849).
-ALLOWED = {ipaddress.ip_address(a) for a in ("127.0.0.1", "0.0.0.0", "::1", "::")}
+ALLOWED = {ipaddress.ip_address(a) for a in ("127.0.0.1", "::1", "::")} | {ipaddress.IPv4Address(0)}  # and any
 DOCS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
 
 # Written to slip past a scan: 192[.]0[.]2[.]1, 192(.)0(.)2(.)1, 192 dot 0 dot 2 dot 1.

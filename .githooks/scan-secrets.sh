@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Blocks commits that contain secrets or personal data.
 # Usage: scan-secrets.sh <file-with-text-to-scan>
-# Extra private words (names, emails, ...) can be listed one per line in
-# .git/private-words, which lives inside .git and is never committed.
+# Extra private words (names, emails, places, ...) can be listed one per line in
+# .git/private-words, which lives inside .git and is never committed. The words of the repository these hooks belong to
+# are read too, so a clone that borrows them (core.hooksPath) is scanned for the same words.
 set -u
 input="$1"
-words="$(git rev-parse --git-dir)/private-words"
-found=$(WORDS="$words" perl -ne '
+words="$(git rev-parse --git-dir)/private-words:$(cd "$(dirname "$0")/.." && pwd)/.git/private-words"
+found=$(WORDS="$words" perl -CSD -ne '
   BEGIN {
     @pat = (
       ["private key",       qr/-----BEGIN [A-Z ]*PRIVATE KEY-----/],
@@ -21,8 +22,10 @@ found=$(WORDS="$words" perl -ne '
       ["home path",         qr{/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+}],
       ["email address",     qr/\b[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com\b|anthropic\.com\b|example\.(com|org)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/],
     );
-    if (open(my $w, "<", $ENV{WORDS})) {
-      while (my $l = <$w>) { chomp $l; next unless length $l; push @pat, ["private word", qr/\Q$l\E/i]; }
+    my %seen;
+    for my $file (split /:/, $ENV{WORDS}) {
+      next unless open(my $w, "<", $file);
+      while (my $l = <$w>) { chomp $l; $l =~ s/\r$//; next unless length $l; next if $seen{lc $l}++; push @pat, ["private word", qr/\Q$l\E/i]; }
     }
   }
   for my $p (@pat) { if ($_ =~ $p->[1]) { print "$p->[0] (line $.)\n"; last } }

@@ -266,6 +266,14 @@ def page():
     # Where someone is: only the kind and the file are printed, never the value.
     found = sorted({f"{kind} in {name}" for name, text in published.items() for kind, _ in privacy.find(text)})
     check("the site publishes no IP address, Windows user path or coordinates", not found, found or "")
+    # The words of .git/private-words (this machine only; CI has none): never printed, only the file they are in.
+    wf = ROOT / ".git" / "private-words"
+    words = [w.strip().casefold() for w in wf.read_text("utf-8").splitlines() if w.strip()] if wf.exists() else []
+    hits = sorted({name for name, text in published.items() for w in words if w in text.casefold()})
+    if words:
+        check("the site publishes none of the private words", not hits, hits or "")
+    else:
+        print("info  no .git/private-words here: the site was not searched for them")
     faults = apis_faults(published["apis.json"], time.time())
     check("the API table is this week's, measured on a GitHub runner, with no IP address", not faults, faults or "")
     doc = fetch("https://raw.githubusercontent.com/emberian/pqtlsn/main/sol/DEVNET.md")
