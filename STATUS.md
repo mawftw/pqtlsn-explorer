@@ -31,6 +31,10 @@ The current state, what is next, and what is open. What was done before is in gi
   bytes (checked 2026-12-13, and by `scripts/security-check.py` every run). From `1b44a7f` to `4b7a520` the program's code
   did not change and the wire crate only its addresses and comments; the generated layouts are the same, and the tests
   pass on `4b7a520`.
+  Upstream's v0.1.0 pre-release (tag at `3700ee3`, 2026-12-13) has the same `sol/program` and `sol/wire` as `4b7a520`,
+  and devnet still runs `FHrPFENU…` with that hash: the pin stays.
+- Phase 5, step 1 is done (2026-12-13): one seat of ours on a local validator, measured alone: `docs/SEAT-REHEARSAL.md`.
+  Step 2 (devnet) waits for a server: it is not run from a machine of ours.
 
 ## How it stays current
 
