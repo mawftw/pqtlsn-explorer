@@ -36,6 +36,13 @@ The current state, what is next, and what is open. What was done before is in gi
   pass on `4b7a520`.
   Upstream's v0.1.0 pre-release (tag at `3700ee3`, 2026-12-13) has the same `sol/program` and `sol/wire` as `4b7a520`,
   and devnet still runs `FHrPFENU…` with that hash: the pin stays.
+- Plan 4.2, the registry sentry (2026-12-13): its own index (`sentry.db`, published beside the page with its SHA-256),
+  every instruction with the request it read and how that ended. On devnet so far 37 instructions in 24 transactions
+  (Record 20, Track 13, Init 2, SetTerms 2), counted again from the ledger with a script apart from our code; all 20
+  Records read a fulfilled request. Decoded through upstream's `pqtlsn-registry-sentry` at `4b7a520`; the names of its
+  instructions come from upstream's own doc lines, checked against the program's dispatch by `scripts/gen-layouts.sh`.
+  Escrow and feeds are pinned too (slot and SHA-256 on the chain) and listed as not called since deployment. The lockfile
+  is next. Not yet run on GitHub: the first published run shows the section.
 - Phase 5, step 1 is done (2026-12-13): one seat of ours on a local validator, measured alone: `docs/SEAT-REHEARSAL.md`.
   Step 2 (devnet) waits for a server: it is not run from a machine of ours.
 

@@ -1,6 +1,32 @@
 {
-  "program": "FHrPFENUxLeYf6a1DSuqmaQ5p3LVcfb4seokk3JHYXXb",
-  "deploy_slot": 532480927,
-  "rev": "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59",
-  "sha256": "6b4de30e24670af4beb17c1c5aaac8af03513c521d6970f8336ad2e51ac76cc3"
+  "sol-pqtlsn": {
+    "program": "FHrPFENUxLeYf6a1DSuqmaQ5p3LVcfb4seokk3JHYXXb",
+    "deploy_slot": 532480927,
+    "deploy_tx": "4GeGbhYzPt3E8pPHdN8gurfbBYtoxsmS9kMcbnfEyQJkWRVtBjC72WDEk3gAJjioinyJh2PV89Z3D4T9yMzMWzRh",
+    "rev": "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59",
+    "sha256": "6b4de30e24670af4beb17c1c5aaac8af03513c521d6970f8336ad2e51ac76cc3",
+    "index": "index.db"
+  },
+  "registry sentry": {
+    "program": "9Lr7roZLtrFMox8ryiiAb8Zm9VQdgejm9E76hBgGQq1P",
+    "deploy_slot": 532481306,
+    "deploy_tx": "4qi7M6WvPvCfZMmgEaF8Xqrq7qzmVKmeEaFSYdJLr4HgG4xpwwsqpWGywnbt512xcZcTLQJ9mWbwYTt46n7RrH5y",
+    "rev": "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59",
+    "sha256": "c202b879a2d32d338ecef9cdb604b4e40a47be3efe70c4fbc01626aa036adac4",
+    "index": "sentry.db"
+  },
+  "conditional payments (escrow)": {
+    "program": "33xxZQhFCBv5EnBXLndKUkwqqBp2dHAtTcQK7nt3wTgT",
+    "deploy_slot": 532481399,
+    "deploy_tx": "5RzdpoUpMnrJLQCJS6xfPjiZDEfVVywLP87a1iYf2iagQeLf9NCWfon2bbbsFnyHr2A2mg7kGWncWtbYviAHMpkq",
+    "rev": "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59",
+    "sha256": "2d1f9a466044b99ac56b4c74692a2cf82d29ddaf1ae6ceff21e9fd48e5abb6bd"
+  },
+  "feeds": {
+    "program": "EcXhGRQNn24QzLj7tNti3jnps5S1x3pqB7bAeDTQY9zV",
+    "deploy_slot": 532481543,
+    "deploy_tx": "5Q61BK5vAmPEE7rPXGZvEHkUw72dP8eUXMKpXZnh2Dd1FY9WA7bnKDmwCEfVAWEhG5iuyK7kt3kKMdmcy2t36CLe",
+    "rev": "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59",
+    "sha256": "aeb728046adb79e27f58d33e71aab6cd68ec72c2cae56164ebbb1a21c291b0bd"
+  }
 }

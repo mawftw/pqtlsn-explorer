@@ -37,6 +37,7 @@ KNOWN = {
     ("apis/Cargo.lock", "rsa", "0.9.10", "RUSTSEC-2023-0071"): "timing of a private-key operation; only public keys are used",
     ("apis/Cargo.lock", "rsa", "0.9.10", "GHSA-c38w-74pg-36hr"): "the same advisory as RUSTSEC-2023-0071",
     ("apis/Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
+    ("Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; it comes with upstream's sentry crate (p256 in pqtlsn-attest), and the indexer only decodes: no secret is used",
     ("apis/Cargo.lock", "curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic in Ed25519 verification of a server's signature",
     # Upstream's command line client, as the weekly job builds it: the same crates, used by pqtlsn-tls the same way (sigalgs.rs
     # verifies a server's RSA, ECDSA and Ed25519 signatures; no private key of these kinds is made).
@@ -140,6 +141,43 @@ def index_faults(raw, summary, steps):
         # SOL only moves: every transaction's changes add up to the fee it paid.
         faults += [f"{n} transactions whose SOL does not add up" for (n,) in db.execute("SELECT COUNT(*) FROM tx WHERE fee <> -(SELECT COALESCE(SUM(delta), 0) FROM sol_change WHERE tx = tx.id)") if n]
         db.close()
+    return faults
+
+
+def sentry_faults(raw, about, rows):
+    """What is wrong with the published registry sentry index, given what the page says of it (`about`) and its rows: one row
+    for each instruction it holds, and no instruction of a successful transaction left undecoded (a name `tag N`, a role
+    `account_N`: the generated layouts no longer fit the program). A failed one may be anything: anyone can send one."""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "sentry.db").write_bytes(raw)
+        db = sqlite3.connect(f"file:{d}/sentry.db?mode=ro", uri=True)
+        faults = ["not sound"] * (db.execute("PRAGMA integrity_check").fetchone()[0] != "ok")
+        faults += ["in WAL mode: does not open read-only alone"] * (db.execute("PRAGMA journal_mode").fetchone()[0] != "delete")
+        n, i = db.execute("SELECT (SELECT COUNT(*) FROM tx), (SELECT COUNT(*) FROM ix)").fetchone()
+        faults += [f"{n} transactions, the page counts {about['transactions']}"] * (n != about["transactions"])
+        faults += [f"{i} instructions, the page counts {about['instructions']} and lists {len(rows)}"] * (not i == about["instructions"] == len(rows))
+        (undecoded,) = db.execute("SELECT COUNT(*) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND (name GLOB 'tag *' OR EXISTS (SELECT 1 FROM json_each(ix.accounts) WHERE key GLOB 'account_[0-9]*'))").fetchone()
+        faults += [f"{undecoded} instructions of successful transactions not decoded"] * bool(undecoded)
+        # The sentry's own, and the very instructions the page lists, not others of the same number.
+        programs = {p for (p,) in db.execute("SELECT DISTINCT program FROM tx")}
+        faults += [f"transactions of {sorted(programs - {about.get('program')})}"] * bool(programs - {about.get("program")})
+        held = sorted(db.execute("SELECT tx.signature, ix.name FROM ix JOIN tx ON tx.id = ix.tx"))
+        faults += ["its instructions are not the ones the page lists"] * (held != sorted((r.get("signature"), r.get("action")) for r in rows))
+        db.close()
+    return faults
+
+
+def devnet_faults(doc, deployments):
+    """Where upstream's `sol/DEVNET.md` does not say what `indexer/deployment.json` says: each deployment's row (by its name) must
+    name its program, the commit it was built from and the executable's SHA-256, and the deployments table its transaction."""
+    faults = []
+    for name, d in deployments.items():
+        rows = [line for line in doc.splitlines() if line.startswith(f"| {name} |")]
+        cells = [c.strip(" `") for c in rows[0].split("|")] if rows else []
+        if not (rows and d["program"] in rows[0] and d["rev"][:7] in cells and d["sha256"] in cells):
+            faults.append(f"{name}: its row does not name {d['program'][:8]}…, {d['rev'][:7]} and its SHA-256")
+        if not any(d["deploy_tx"] in line for line in rows[1:]):
+            faults.append(f"{name}: no deployment by {d['deploy_tx'][:8]}…")
     return faults
 
 
@@ -277,8 +315,12 @@ def page():
     faults = apis_faults(published["apis.json"], time.time())
     check("the API table is this week's, measured on a GitHub runner, with no IP address", not faults, faults or "")
     doc = fetch("https://raw.githubusercontent.com/emberian/pqtlsn/main/sol/DEVNET.md")
-    m = re.search(r"^\| sol-pqtlsn \|.*?([1-9A-HJ-NP-Za-km-z]{32,44})", doc, re.M)
-    check("upstream's devnet program is the one we read", bool(m) and m[1] == s["program"], m[1] if m else "not found in DEVNET.md")
+    deployments = json.loads((ROOT / "indexer/deployment.json").read_text())
+    faults = devnet_faults(doc, deployments) + [f"the page reads {s['program']}"] * (s["program"] != deployments["sol-pqtlsn"]["program"])
+    check("upstream's devnet programs are the ones we read, as we expect them", not faults, faults or "")
+    sentry = s.get("sentry") or {}
+    hours = (time.time() - sentry.get("last_read", 0)) / 3600
+    check("the registry sentry's index read the chain within two days, all of it", hours < 48 and sentry.get("pending") == 0 and sentry.get("program") == deployments["registry sentry"]["program"], f"{hours:.0f} h ago, {sentry.get('pending')} left" if sentry else "not on the page")
 
 
 def data():
@@ -288,28 +330,41 @@ def data():
     said = fetch(f"{SITE}/index.db.sha256").split()[0]
     faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != said)
     check("the published index is whole, and what the page was drawn from", not faults, faults or "")
+    raw = fetch(f"{SITE}/sentry.db", raw=True)
+    faults = sentry_faults(raw, s["summary"]["sentry"], s["sentry"])
+    faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != fetch(f"{SITE}/sentry.db.sha256").split()[0])
+    check("the published registry sentry index is whole, decoded, and what the page was drawn from", not faults, faults or "")
     frozen = [f for f in TRACKED if f.startswith("web/public/archive/")]
     changed = [f for f in frozen if hashlib.sha256(fetch(f"{SITE}/{f.removeprefix('web/public/')}", raw=True)).digest() != hashlib.sha256((ROOT / f).read_bytes()).digest()]
     check(f"the archive's {len(frozen)} files are published as committed", not changed, changed or "")
 
 
 def program():
-    """The decoder is for the build that runs: read with another, every number could be wrong."""
-    d = json.loads((ROOT / "indexer/deployment.json").read_text())
-    revs = {d["rev"], json.loads((ROOT / "indexer/layouts.json").read_text())["rev"]} | wire_commits((ROOT / "indexer/Cargo.toml").read_text(), (ROOT / "Cargo.lock").read_text())
+    """The decoders are for the builds that run: read with another, every number could be wrong. A deployment with no index of
+    ours has had no transaction but its deployment, as the page says."""
+    deployments = json.loads((ROOT / "indexer/deployment.json").read_text())
+    revs = {d["rev"] for d in deployments.values()} | {json.loads((ROOT / f"indexer/{f}").read_text())["rev"] for f in ("layouts.json", "layouts-sentry.json")}
+    revs |= wire_commits((ROOT / "indexer/Cargo.toml").read_text(), (ROOT / "Cargo.lock").read_text())
     revs |= wire_commits((ROOT / "apis/Cargo.toml").read_text(), (ROOT / "apis/Cargo.lock").read_text())
-    check("the decoder, its layouts and the deployment are of one commit", len(revs) == 1, revs if len(revs) > 1 else "")
+    check("the decoders, their layouts and the deployments are of one commit", len(revs) == 1, revs if len(revs) > 1 else "")
+
+    def rpc(method, params):
+        return json.loads(fetch("https://api.devnet.solana.com", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))["result"]
 
     def account(address, **how):
-        a = json.loads(fetch("https://api.devnet.solana.com", {"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo", "params": [address, {"commitment": "finalized", **how}]}))
-        return a["result"]["value"] and a["result"]["value"]["data"]
+        a = rpc("getAccountInfo", [address, {"commitment": "finalized", **how}])
+        return a["value"] and a["value"]["data"]
 
-    head = account(d["program"], encoding="jsonParsed")
-    state = head and account(head["parsed"]["info"]["programData"], encoding="base64")
-    b = base64.b64decode(state[0]) if state else b""
-    # 45 bytes of the loader's own (the slot at 4), then the executable.
-    slot, digest = int.from_bytes(b[4:12], "little"), hashlib.sha256(b[45:]).hexdigest()
-    check("devnet runs the build we decode", (slot, digest) == (d["deploy_slot"], d["sha256"]), "" if (slot, digest) == (d["deploy_slot"], d["sha256"]) else f"deployed at slot {slot or 'none: closed'} with SHA-256 {digest}, ours is of {d['deploy_slot']}: docs/REDEPLOY.md")
+    for name, d in deployments.items():
+        head = account(d["program"], encoding="jsonParsed")
+        state = head and account(head["parsed"]["info"]["programData"], encoding="base64")
+        b = base64.b64decode(state[0]) if state else b""
+        # 45 bytes of the loader's own (the slot at 4), then the executable.
+        slot, digest = int.from_bytes(b[4:12], "little"), hashlib.sha256(b[45:]).hexdigest()
+        check(f"devnet runs the {name} build we expect", (slot, digest) == (d["deploy_slot"], d["sha256"]), "" if (slot, digest) == (d["deploy_slot"], d["sha256"]) else f"deployed at slot {slot or 'none: closed'} with SHA-256 {digest}, ours is of {d['deploy_slot']}: docs/REDEPLOY.md")
+        if "index" not in d:
+            got = [x["signature"] for x in rpc("getSignaturesForAddress", [d["program"], {"limit": 2, "commitment": "finalized"}])]
+            check(f"the {name} has no transaction but its deployment", got == [d["deploy_tx"]], f"{len(got)} listed" if got != [d["deploy_tx"]] else "")
 
 
 # Commits from this time on are dated in UTC: a time zone says where the machine is. Earlier history stays as it is.

@@ -8,11 +8,12 @@
 //! at the time. Each transaction goes into the index (`db.rs`) with its program instructions and its
 //! token balance changes; a transaction already there is not read again, so a second run only adds
 //! what is new. Instruction names and account lists come from `layouts.json`, generated from the
-//! wire crate (`scripts/gen-layouts.sh`).
+//! wire crate, or for the registry sentry from `layouts-sentry.json` (`scripts/gen-layouts.sh`). One index file holds one
+//! program's transactions.
 //!
-//! For the program `indexer/deployment.json` names, it reads only what the build this decoder was made
+//! For a program `indexer/deployment.json` names, it reads only what the build this decoder was made
 //! for ran: at the transaction that deploys another at the same address it stops with an error, having
-//! kept all before it (`docs/REDEPLOY.md`).
+//! kept all before it (`docs/REDEPLOY.md`). A program it names but has no decoder for is refused.
 
 use pqtlsn_explorer_indexer::db::{self, Tx};
 use pqtlsn_explorer_indexer::deploy;
@@ -36,18 +37,24 @@ fn run() -> Res<()> {
     let program = arg("--program").ok_or("usage: backfill --program ID [--rpc URL] [--db FILE]")?;
     let rpc = arg("--rpc").unwrap_or_else(|| "http://127.0.0.1:18899".into());
     let path = arg("--db").unwrap_or_else(|| "index.db".into());
-    let layouts: Value = serde_json::from_str(LAYOUTS).map_err(|e| e.to_string())?;
-    // The slot our build was deployed in. Another program (a local validator's) has no expected deployment.
-    let deployment: Value = serde_json::from_str(deploy::DEPLOYMENT).map_err(|e| e.to_string())?;
-    let ours = if deployment["program"] == json!(program) {
-        if deployment["rev"] != layouts["rev"] {
-            return Err(format!("this decoder is for upstream's {}, the deployment in indexer/deployment.json runs {}", layouts["rev"], deployment["rev"]));
+    // The slot our build was deployed in. Another program (a local validator's) has no expected deployment, and is read
+    // as sol-pqtlsn.
+    let (layouts, ours) = match deploy::deployment(&program)? {
+        Some((name, deployment)) => {
+            let layouts: Value = serde_json::from_str(ledger::layouts_of(&name).ok_or_else(|| format!("{name} ({program}): no decoder for it here"))?).map_err(|e| e.to_string())?;
+            if deployment["rev"] != layouts["rev"] {
+                return Err(format!("this decoder is for upstream's {}, the deployment in indexer/deployment.json runs {}", layouts["rev"], deployment["rev"]));
+            }
+            (layouts, Some(deployment["deploy_slot"].as_u64().ok_or("indexer/deployment.json: no deploy_slot")?))
         }
-        Some(deployment["deploy_slot"].as_u64().ok_or("indexer/deployment.json: no deploy_slot")?)
-    } else {
-        None
+        None => (serde_json::from_str(LAYOUTS).map_err(|e| e.to_string())?, None),
     };
     let mut db = db::open(&path)?;
+    // Its paging stops at a signature the file holds: another program's would end it early.
+    let other: Option<String> = db.query_row("SELECT program FROM tx WHERE program <> ?1 LIMIT 1", [&program], |r| r.get(0)).ok();
+    if let Some(other) = other {
+        return Err(format!("{path} holds the transactions of {other}: one index file is of one program"));
+    }
     if let Some(slot) = ours {
         db::set_build(&db, slot, layouts["rev"].as_str().ok_or("layouts.json: no rev")?)?;
     }

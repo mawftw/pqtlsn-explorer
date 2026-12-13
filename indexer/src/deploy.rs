@@ -1,15 +1,21 @@
 //! Which build of the program ran a transaction. A program can be upgraded at the same address, and then
 //! its accounts and instructions may mean something else; nothing in a call to it says so. But the upgrade
 //! is itself a transaction that names the program, so it is among those we read, in its place: `backfill`
-//! stops there. `indexer/deployment.json` names the deployment this decoder was made for; it is changed by
-//! hand when following a redeploy (`docs/REDEPLOY.md`).
+//! stops there. `indexer/deployment.json` names the deployments this decoder was made for, each under its row's name in
+//! upstream's `sol/DEVNET.md`; it is changed by hand when following a redeploy (`docs/REDEPLOY.md`).
 
 use crate::rpc::{call, Res};
 use base64::Engine;
 use serde_json::{json, Value};
 
-/// The deployment this decoder was made for.
+/// The deployments this decoder was made for, by their row's name in upstream's `sol/DEVNET.md`.
 pub const DEPLOYMENT: &str = include_str!("../deployment.json");
+
+/// The deployment of `program`: its row's name and its entry. `None` for a program not listed (a local validator's).
+pub fn deployment(program: &str) -> Res<Option<(String, Value)>> {
+    let all: serde_json::Map<String, Value> = serde_json::from_str(DEPLOYMENT).map_err(|e| format!("indexer/deployment.json: {e}"))?;
+    Ok(all.into_iter().find(|(_, d)| d["program"] == program))
+}
 
 /// Why a transaction at `slot` is not for the decoder of the deployment at slot `ours`: an earlier build
 /// ran it, or it deploys another build (`upgrades`), which runs all that follow. `None`: read it.
@@ -64,6 +70,22 @@ fn slot(d: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each deployment indexed has its decoder, made from the commit it runs, and only those; and no two share a program
+    /// or an index file.
+    #[test]
+    fn each_indexed_deployment_has_its_decoder() {
+        let all: serde_json::Map<String, Value> = serde_json::from_str(DEPLOYMENT).unwrap();
+        for (name, d) in &all {
+            let layouts = crate::ledger::layouts_of(name).map(|l| serde_json::from_str::<Value>(l).unwrap());
+            assert_eq!(layouts.is_some(), d["index"].is_string(), "{name}");
+            assert!(layouts.is_none_or(|l| l["rev"] == d["rev"]), "{name}");
+            assert_eq!(deployment(d["program"].as_str().unwrap()).unwrap().unwrap().0, *name);
+        }
+        let files: std::collections::HashSet<_> = all.values().filter_map(|d| d["index"].as_str()).collect();
+        assert_eq!(files.len(), 2);
+        assert_eq!(deployment("11111111111111111111111111111111").unwrap(), None);
+    }
 
     #[test]
     fn only_what_our_build_ran_is_read() {

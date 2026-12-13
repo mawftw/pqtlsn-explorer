@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 # Every account layout comes from upstream's wire crate, pinned to the commit we test against.
 pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59" }
+# The registry sentry's instruction data, through its own crate (its library only: `no-entrypoint`), at the same commit.
+pqtlsn-registry-sentry = { git = "https://github.com/emberian/pqtlsn", rev = "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59", features = ["no-entrypoint"] }
 base64 = "0.22"
 bs58 = "0.5"
 # `bundled`: SQLite is compiled in, nothing to install.

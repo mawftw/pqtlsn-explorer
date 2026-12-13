@@ -18,15 +18,18 @@ published for the new program, the old one's index is gone from it. `6XuB9…`, 
    ```
 
    What no longer compiles or passes is what changed.
-2. **Name the deployment.** In `indexer/deployment.json`: the new `program`, the pinned commit as `rev` (`backfill`
-   refuses to run when the decoder is of another), its `deploy_slot`, the "Last Deployed In Slot" of
+2. **Name the deployments.** In `indexer/deployment.json`, under each program's row name in `sol/DEVNET.md`
+   (`sol-pqtlsn`, `registry sentry`, `conditional payments (escrow)`, `feeds`): the new `program`, the pinned commit as
+   `rev` (`backfill` refuses to run when the decoder is of another), its `deploy_slot`, the "Last Deployed In Slot" of
 
    ```sh
    solana program show <new program> --url https://api.devnet.solana.com
    ```
 
-   and the executable's `sha256`, as `sol/DEVNET.md` gives it. `scripts/security-check.py` compares both with the chain.
-3. **Replace the test fixtures** (`indexer/tests/fixtures/`) with transactions of the new program, saved from
+   the executable's `sha256` and the `deploy_tx`, as `sol/DEVNET.md` gives them. `index` names the published index of a
+   program we decode; one without it is shown as having no transaction but its deployment, and the workflow stops once it
+   has more. `scripts/security-check.py` compares all of it with the chain and with `sol/DEVNET.md`.
+3. **Replace the test fixtures** (`indexer/tests/fixtures/`; the registry sentry's are `sentry_*.json`) with transactions of the new program, saved from
    `getTransaction` at `finalized`: a settlement alone in its transaction, a creation by a pool request and one its
    requester proves, and all of a request that was reopened because its first seat did not release. Update the program id,
    the seats and the amounts in the tests that name them. `failed.json` and `no_program_ix.json` are of `GV2f…`, and stay:

@@ -69,6 +69,33 @@ expect("index", [], index, "SELECT 1;", [("SELECT 1", "DELETE FROM ix"), ("SELEC
     ("SELECT 1", "DELETE FROM request_event WHERE tx = 1"), ("SELECT 1", "UPDATE request_event SET request = 'B'"), ("SELECT 1", "INSERT INTO request_event VALUES (2, 0, 0, 'B')"),
     ("SELECT 1", "DELETE FROM sol_change WHERE account = 'Q'"), ("SELECT 1", "DELETE FROM sol_change WHERE tx = 3")])
 
+def sentry_index(script):
+    with tempfile.TemporaryDirectory() as d:
+        db = sqlite3.connect(f"{d}/s.db")
+        db.executescript("""CREATE TABLE tx (id INTEGER PRIMARY KEY, ok, program, signature); CREATE TABLE ix (tx, pos, name, accounts);
+            INSERT INTO tx VALUES (1, 1, 'S', 'a'), (2, 1, 'S', 'b'), (3, 0, 'S', 'c');
+            INSERT INTO ix VALUES (1, 0, 'Record', '{"caller": "A", "request": "R"}'), (2, 0, 'Track', '{"payer": "A"}'), (2, 1, 'Track', '{"payer": "A"}'),
+                (3, 0, 'tag 9', '{"account_0": "A"}');""" + script)
+        db.close()
+        rows = [{"signature": s, "action": a} for s, a in (("a", "Record"), ("b", "Track"), ("b", "Track"), ("c", "tag 9"))]
+        return c.sentry_faults(Path(f"{d}/s.db").read_bytes(), {"program": "S", "transactions": 3, "instructions": 4}, rows)
+
+
+# A failed transaction may hold anything; a successful one must be decoded whole.
+expect("sentry index", [], sentry_index, "SELECT 1;", [("SELECT 1", "DELETE FROM ix WHERE tx = 2 AND pos = 1"), ("SELECT 1", "DELETE FROM tx WHERE id = 3"), ("SELECT 1", "PRAGMA journal_mode = WAL"),
+    ("SELECT 1", "UPDATE ix SET name = 'tag 7' WHERE tx = 1"), ("SELECT 1", """UPDATE ix SET accounts = '{"caller": "A", "account_6": "B"}' WHERE tx = 1"""),
+    ("SELECT 1", "INSERT INTO ix VALUES (1, 1, 'Record', '{}')"), ("SELECT 1", "UPDATE tx SET program = 'T' WHERE id = 2"),
+    ("SELECT 1", "UPDATE tx SET signature = 'z' WHERE id = 1"), ("SELECT 1", "UPDATE ix SET name = 'Contradict' WHERE tx = 1")])
+
+DEPLOYMENTS = {"registry sentry": {"program": "9Lr7roZL", "rev": "4b7a520dff", "sha256": "c202b8", "deploy_tx": "4qi7M6Wv"}}
+DOC = """| | address | built from | SHA-256 of the `.so` | size |
+| registry sentry | [`9Lr7roZL`](https://explorer.solana.com/address/9Lr7roZL?cluster=devnet) | `4b7a520` | `c202b8` | 75,752 B |
+| program | deployed by | transaction |
+| registry sentry | the same | [4qi7M6Wv…](https://explorer.solana.com/tx/4qi7M6Wv?cluster=devnet) |
+"""
+expect("DEVNET rows", [], lambda t: c.devnet_faults(t, DEPLOYMENTS), DOC, [("`9Lr7roZL`](https://explorer.solana.com/address/9Lr7roZL?", "`9Lr7roZM`](https://explorer.solana.com/address/9Lr7roZM?"),
+    ("`4b7a520`", "`1b44a7f`"), ("`c202b8`", "`51dd05`"), ("4qi7M6Wv…](https://explorer.solana.com/tx/4qi7M6Wv?", "aX1jrVtW…](https://explorer.solana.com/tx/aX1jrVtW?"), ("| registry sentry | [", "| sentry | ["), ("| registry sentry | the same", "| registry sentry, the same")])
+
 # The step that starts from the published index, with a web of our own behind `curl`.
 step = next(s["run"] for s in c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"] if s.get("name", "").startswith("Without a cached index"))
 OURS = "aQTLjz5u3FJMd2y1qZiMadaHktSoXUfqzrMCMX7cQwS"
@@ -101,6 +128,40 @@ for case, want in {"ours": "goes on from it", "nothing yet": "reads from the sta
     expect(f"start from the published index, {case}", want, restore, case, [])
 for case in ("down", "empty", "not JSON", "odd program", "shorter", "other bytes"):
     expect(f"start from the published index, {case}", "stops", restore, case, [])
+
+# The same for the registry sentry's index: its own step, its own file, its block in the published summary.
+sentry_step = next(s["run"] for s in c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"] if s.get("name", "").startswith("Without a cached sentry index"))
+SENTRY = "9Lr7roZLtrFMox8ryiiAb8Zm9VQdgejm9E76hBgGQq1P"
+
+
+def restore_sentry(case):
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        db = sqlite3.connect(d / "web.db")
+        db.executescript("CREATE TABLE tx (id); INSERT INTO tx VALUES (1), (2);")
+        db.close()
+        digest = c.hashlib.sha256((d / "web.db").read_bytes()).hexdigest()
+        block = lambda program, n: f'{{"summary":{{"program":"{OURS}","sentry":{{"program":"{program}","transactions":{n}}}}}}}'
+        code, stats, named = {"ours": (200, block(SENTRY, 2), digest), "nothing yet": (404, "x", ""), "none published": (200, f'{{"summary":{{"program":"{OURS}"}}}}', digest),
+                              "another's": (200, block(SENTRY[:-1] + "Q", 2), digest), "down": (503, "x", ""), "not JSON": (200, "<html>", digest),
+                              "shorter": (200, block(SENTRY, 3), digest), "other bytes": (200, block(SENTRY, 2), "0" * 64)}[case]
+        (d / "web.stats").write_text(stats)
+        (d / "curl").write_text(f'''#!/bin/bash
+case "$*" in
+  *stats.json*) cp web.stats published.json; printf {code} ;;
+  *sha256*) echo "{named}  sentry.db" ;;
+  *sentry.db*) cp web.db published-sentry.db ;;
+esac
+''')
+        (d / "curl").chmod(0o755)
+        ran = subprocess.run(["bash", "-e", "-c", sentry_step], cwd=d, env={"PATH": f"{d}:{os.environ['PATH']}", "SITE": "https://site", "SENTRY": SENTRY}, capture_output=True).returncode
+        return "stops" if ran else "goes on from it" if (d / "sentry.db").exists() else "reads from the start"
+
+
+for case, want in {"ours": "goes on from it", "nothing yet": "reads from the start", "none published": "reads from the start", "another's": "reads from the start"}.items():
+    expect(f"start from the published sentry index, {case}", want, restore_sentry, case, [])
+for case in ("down", "not JSON", "shorter", "other bytes"):
+    expect(f"start from the published sentry index, {case}", "stops", restore_sentry, case, [])
 
 print("all noticed" if not failed else f"{failed} failed")
 sys.exit(bool(failed))

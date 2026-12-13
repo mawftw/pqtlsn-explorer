@@ -89,20 +89,36 @@ jobs:
         with:
           # The job never pushes: leave no token behind for the code it runs.
           persist-credentials: false
-      - name: The deployment we read
+      - name: The deployments we read
         # Upstream redeploys devnet at new ids: docs/REDEPLOY.md says how we follow.
-        run: echo "PROGRAM=$(jq -er .program indexer/deployment.json)" >> "$GITHUB_ENV"
-      - name: Stop if upstream moved the devnet program
         run: |
-          # A redeploy gets a new id; reading the old one would keep publishing a stale page without a word.
+          echo "PROGRAM=$(jq -er '.["sol-pqtlsn"].program' indexer/deployment.json)" >> "$GITHUB_ENV"
+          echo "SENTRY=$(jq -er '.["registry sentry"].program' indexer/deployment.json)" >> "$GITHUB_ENV"
+      - name: Stop if upstream moved a devnet program
+        run: |
+          # A redeploy gets a new id; reading the old one would keep publishing a stale page without a word. Each deployment is
+          # named by its row in upstream's table.
           doc=$(curl -fsSL https://raw.githubusercontent.com/emberian/pqtlsn/main/sol/DEVNET.md || true)
-          current=$(printf '%s\n' "$doc" | grep -m1 '^| sol-pqtlsn |' | grep -o '[1-9A-HJ-NP-Za-km-z]\{32,44\}' | head -1 || true)
-          if [ -z "$current" ]; then
-            echo "::warning::could not read the program id from upstream's sol/DEVNET.md"
-          elif [ "$current" != "$PROGRAM" ]; then
-            echo "::error::upstream's devnet program is now $current; this workflow reads $PROGRAM. Follow docs/REDEPLOY.md."
-            exit 1
-          fi
+          while IFS=$'\t' read -r name ours; do
+            current=$(printf '%s\n' "$doc" | awk -v row="| $name |" 'index($0, row) == 1 { print; exit }' | grep -o '[1-9A-HJ-NP-Za-km-z]\{32,44\}' | head -1 || true)
+            if [ -z "$current" ]; then
+              echo "::warning::could not read the $name program id from upstream's sol/DEVNET.md"
+            elif [ "$current" != "$ours" ]; then
+              echo "::error::upstream's devnet $name is now $current; this workflow reads $ours. Follow docs/REDEPLOY.md."
+              exit 1
+            fi
+          done < <(jq -r 'to_entries[] | "\(.key)\t\(.value.program)"' indexer/deployment.json)
+      - name: Stop if a program we do not index was called
+        run: |
+          # The page says that each has no transaction but its deployment: true only while the chain says so.
+          while IFS=$'\t' read -r name program deployed; do
+            ask='{"jsonrpc":"2.0","id":1,"method":"getSignaturesForAddress","params":["'"$program"'",{"limit":2,"commitment":"finalized"}]}'
+            got=$(curl -fsS --retry 3 -H 'content-type: application/json' -d "$ask" "$RPC" | jq -ec '[.result[].signature]')
+            if [ "$got" != "[\"$deployed\"]" ]; then
+              echo "::error::$name ($program) has transactions beside its deployment: index it before the page says otherwise"
+              exit 1
+            fi
+          done < <(jq -r 'to_entries[] | select(.value.index == null) | "\(.key)\t\(.value.program)\t\(.value.deploy_tx)"' indexer/deployment.json)
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -137,6 +153,34 @@ jobs:
           mv published.db index.db
           echo "starting from the published index"
           rm published.json
+      # The registry sentry's own index, restored the same way: from the cache, else from the published copy, and from the
+      # ledger only when none of this program is published.
+      - id: sentry-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sentry.db
+          key: sentry-${{ env.SENTRY }}-${{ github.run_id }}
+          restore-keys: sentry-${{ env.SENTRY }}-
+      - name: Without a cached sentry index, start from the published one
+        if: steps.sentry-cache.outputs.cache-matched-key == ''
+        run: |
+          code=$(curl -sS --retry 3 -o published.json -w '%{http_code}' "$SITE/stats.json" || true)
+          if [ "$code" = 404 ]; then
+            echo "nothing published yet: reading the sentry's history from the start"; exit 0
+          elif [ "$code" != 200 ]; then
+            echo "::error::$SITE/stats.json answered '$code'; not starting over"; exit 1
+          fi
+          published=$(jq -r '.summary.sentry.program // empty' published.json)
+          if [ "$published" != "$SENTRY" ]; then
+            echo "no index of $SENTRY is published: reading its history from the start"; rm published.json; exit 0
+          fi
+          curl -fsSL --retry 3 -o published-sentry.db "$SITE/sentry.db"
+          echo "$(curl -fsSL --retry 3 "$SITE/sentry.db.sha256" | cut -c1-64)  published-sentry.db" | sha256sum -c -
+          [ "$(sqlite3 published-sentry.db 'PRAGMA integrity_check')" = ok ]
+          [ "$(sqlite3 published-sentry.db 'SELECT COUNT(*) FROM tx')" -ge "$(jq -e .summary.sentry.transactions published.json)" ]
+          mv published-sentry.db sentry.db
+          echo "starting from the published sentry index"
+          rm published.json
       - name: Test before reading, so a broken decoder never reaches the page
         run: cargo test -q -p pqtlsn-explorer-indexer
       - name: Read new transactions into the index
@@ -145,21 +189,30 @@ jobs:
         # and go on from there in the next run.
         timeout-minutes: 60
         run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$PROGRAM" --db index.db > /dev/null
+      - name: Read the registry sentry's new transactions into its own index
+        # The same reader, with the sentry's decoder; it stops at another build of the sentry as it does for sol-pqtlsn.
+        timeout-minutes: 30
+        run: cargo run -q --release -p pqtlsn-explorer-indexer --bin backfill -- --rpc "$RPC" --program "$SENTRY" --db sentry.db > /dev/null
       - name: Put everything read into the one file that is cached
         # A backfill stopped by its time limit leaves its last transactions in SQLite's side file.
         if: ${{ !cancelled() && hashFiles('index.db') != '' }}
-        run: sqlite3 index.db 'PRAGMA wal_checkpoint(TRUNCATE)'
+        run: for f in index.db sentry.db; do if [ -f "$f" ]; then sqlite3 "$f" 'PRAGMA wal_checkpoint(TRUNCATE)'; fi; done
       # Also when the backfill failed midway: what it read is kept, and the next run goes on from there.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !cancelled() && hashFiles('index.db') != '' }}
         with:
           path: index.db
           key: index-${{ env.PROGRAM }}-${{ github.run_id }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && hashFiles('sentry.db') != '' }}
+        with:
+          path: sentry.db
+          key: sentry-${{ env.SENTRY }}-${{ github.run_id }}
       - name: Write stats.json
         run: |
           mkdir -p web/public
-          # With the one archived deployment, for the keys seen in both.
-          cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json \
+          # With the one archived deployment, for the keys seen in both, and the registry sentry's index.
+          cargo run -q --release -p pqtlsn-explorer-indexer --bin stats -- --db index.db --json --sentry sentry.db \
             --archive web/public/archive/6XuB9BsdVnwpGC8d8RdfE9yJ5n3ersiJExCHZDhQd55u/index.db > web/public/stats.json
       - name: This week's API table
         if: needs.apis.result == 'success'
@@ -189,18 +242,20 @@ jobs:
           npm run build
           # The stats page is the front page, and the index is published beside it.
           cp dist/stats.html dist/index.html
-          # A compact copy, out of WAL mode: a WAL file downloaded alone does not open read-only.
-          sqlite3 ../index.db "VACUUM INTO 'dist/index.db'"
-          [ "$(sqlite3 -readonly dist/index.db 'PRAGMA integrity_check')" = ok ]
-          for t in tx ix token_change sol_change unreleased request_event; do
-            [ "$(sqlite3 -readonly dist/index.db "SELECT COUNT(*) FROM $t")" = "$(sqlite3 ../index.db "SELECT COUNT(*) FROM $t")" ]
+          # A compact copy, out of WAL mode: a WAL file downloaded alone does not open read-only. The sentry's index the same way.
+          for f in index.db sentry.db; do
+            sqlite3 "../$f" "VACUUM INTO 'dist/$f'"
+            [ "$(sqlite3 -readonly "dist/$f" 'PRAGMA integrity_check')" = ok ]
+            for t in tx ix token_change sol_change unreleased request_event; do
+              [ "$(sqlite3 -readonly "dist/$f" "SELECT COUNT(*) FROM $t")" = "$(sqlite3 "../$f" "SELECT COUNT(*) FROM $t")" ]
+            done
+            (cd dist && sha256sum "$f" > "$f.sha256")
           done
-          (cd dist && sha256sum index.db > index.db.sha256)
       - name: Refuse to publish local paths
         run: |
           # Only the files we build: stats.json and index.db hold chain data, which anyone can write
           # (a request for a URL with /home/ in it must not stop publishing).
-          if grep -r -a -l -E '/Users/|/home/' web/dist --exclude=stats.json --exclude=index.db; then
+          if grep -r -a -l -E '/Users/|/home/' web/dist --exclude=stats.json --exclude=index.db --exclude=sentry.db; then
             echo "a local path is in the build"; exit 1
           fi
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

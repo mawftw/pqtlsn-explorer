@@ -1,0 +1,46 @@
+{
+ "rev": "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59",
+ "tags": {
+  "Init": 0,
+  "SetTerms": 1,
+  "Track": 2,
+  "Record": 3,
+  "Contradict": 4
+ },
+ "accounts": {
+  "Init": [
+   "creator s w",
+   "sentry w",
+   "system"
+  ],
+  "SetTerms": [
+   "admin s w",
+   "sentry w",
+   "system"
+  ],
+  "Track": [
+   "payer s w",
+   "sentry",
+   "artifact w",
+   "system"
+  ],
+  "Record": [
+   "caller s w",
+   "sentry",
+   "artifact w",
+   "request",
+   "results",
+   "system"
+  ],
+  "Contradict": [
+   "caller s w",
+   "sentry",
+   "artifact w",
+   "request_a",
+   "request_b",
+   "results_a",
+   "results_b",
+   "system"
+  ]
+ }
+}

@@ -16,6 +16,9 @@ interface Stats {
   steps: Row[];
   // Only where `stats` was given an archived deployment's index.
   across?: Row[];
+  // Only where `stats` was given the registry sentry's index.
+  sentry?: Row[];
+  unindexed?: Row[];
 }
 
 const CLUSTER = "devnet";
@@ -291,6 +294,46 @@ function draw(s: Stats) {
   );
 
   bars($("per-day"), s.per_day.map((r) => ({ label: String(r.day), value: num(r.requests), text: fmt(num(r.requests)) })));
+
+  drawSentry(s);
+}
+
+/** The registry sentry's instructions, newest first, and the programs deployed beside it that nothing has called. */
+function drawSentry(s: Stats) {
+  const about = s.summary.sentry as unknown as Row | undefined;
+  const rows = s.sentry ?? [];
+  $("sentry-part").hidden = !about || rows.length === 0;
+  if (!about || rows.length === 0) return;
+  $("sentry-program").replaceChildren(addr(about.program));
+  const left = num(about.pending);
+  $("sentry-meta").textContent = `${fmt(num(about.instructions))} instructions in ${fmt(num(about.transactions))} transactions, chain read ${when(about.last_read)} UTC${left > 0 ? `, ${fmt(left)} not read yet` : ""}`;
+  const muted = (t: string) => el("span", { class: "muted" }, t);
+  const read = (request: Row[string], ended: Row[string], index: Row[string], n: Row[string]) => [
+    el("td", { class: "num" }, n == null ? muted("—") : `${fmt(num(index) + 1)} of ${fmt(num(n))}`),
+    el("td", {}, request == null ? muted("—") : addr(request)),
+    el("td", {}, request == null ? muted("—") : ended == null ? muted("not in this index") : outcome({ outcome: ended })),
+  ];
+  $("sentry").replaceChildren(
+    ...rows.slice().reverse().flatMap((r) => {
+      const failed = num(r.ok) ? [] : [el("small", { class: "reason" }, "failed")];
+      const main = el(
+        "tr",
+        {},
+        el("td", { class: "mono" }, when(r.time)),
+        el("td", {}, String(r.action), ...failed),
+        el("td", {}, addr(r.signer)),
+        el("td", {}, addr(r.subject)),
+        ...read(r.request, r.outcome, r.at_index, r.at_n),
+        el("td", { class: "txs" }, txLink(r.signature, "transaction"), ...(r.request_created ? [" ", txLink(r.request_created, "request created")] : [])),
+      );
+      // A Contradict reads two requests: the second on a line of its own.
+      const second = r.request_b == null ? [] : [el("tr", {}, el("td", {}), el("td", { class: "muted" }, "and"), el("td", {}), el("td", {}), ...read(r.request_b, r.outcome_b, r.at_b_index, r.at_b_n), el("td", {}))];
+      return [main, ...second];
+    }),
+  );
+  $("unindexed").replaceChildren(
+    ...(s.unindexed ?? []).map((p) => el("li", {}, `${String(p.name)} `, addr(p.program), ": no action since deploy (", txLink(p.deploy_tx, "deployed"), ")")),
+  );
 }
 
 /** The API table: the newest run of apis.json, each row beside its result in the run before. */

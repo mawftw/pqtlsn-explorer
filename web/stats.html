@@ -178,6 +178,27 @@
       <h2>Requests created per day</h2>
       <div id="per-day" class="bars"></div>
 
+      <div id="sentry-part" hidden>
+        <h2>Programs built on sol-pqtlsn: the registry sentry</h2>
+        <p class="note">
+          Every instruction of upstream's registry sentry <span id="sentry-program">…</span>
+          (<span id="sentry-meta">…</span>), from its own index (<a href="sentry.db">download it</a>), newest first. It keeps, for each
+          crate and version, what crates.io said in readings: sol-pqtlsn requests whose response the chain opened. Names and accounts
+          come from the sentry's own documentation at the commit we pin, checked against its program; a reading's position comes from
+          its crate. Only what each transaction shows: who signed, the artifact (one crate version; for the sentry's own terms, the
+          sentry), which response of a request's list a <b>Record</b> read, and that request, from the instruction's own accounts, with
+          how it ended in the index above. A crate's name and version are not decoded here: the artifact links to them.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time (UTC)</th><th>Action</th><th>Signer</th><th>Artifact</th><th>Response</th><th>Request read</th><th>How it ended</th><th>Transaction</th></tr></thead>
+            <tbody id="sentry"></tbody>
+          </table>
+        </div>
+        <p class="note">Deployed beside it, with no transaction but their deployment when this page was built:</p>
+        <ul id="unindexed" class="note"></ul>
+      </div>
+
       <h2 id="apis">Which public APIs work with pqtlsn</h2>
       <p class="note">
         Measured once a week from a <b>GitHub runner</b>, never from a machine of ours, with upstream's <code>pqtlsn</code> command
