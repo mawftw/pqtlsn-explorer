@@ -34,19 +34,19 @@
 
       <h2>How requests ended</h2>
       <p class="note">
-        In the words of upstream's explorer. A request is committed when the prover seals the server's response
-        on-chain, and released when the seat releases the key; anyone may then open the response to its
-        conclusion (fulfilled, unanswered, no answer or faulted), which the program logs but this page does not
-        read yet, so it does not tell those apart. "The seat did not release" is the program's own
-        record (<code>pqtlsn/unreleased</code>) against the seat. Where the node cut that record short,
-        the page says that the reason is not known.
+        As the program logged it (its <code>pqtlsn/request</code> event), in the words of upstream's explorer. A prover
+        commits the server's response on-chain, a seat releases the key, and anyone may then open the response: the program
+        reads it and concludes. <b>Fulfilled</b>: it answered what was asked. <b>Unanswered</b>: the server answered, but
+        not that. <b>No answer</b>: there was no whole HTTP response to read. <b>Faulted</b>: the prover committed a response
+        that its own check refuses. <b>Sealed</b>: only the one it was sealed for can read it. <b>Expired</b>: it ended before
+        any release. Where the node cut the log short, the page says that the outcome is not known.
       </p>
       <div id="outcomes" class="bars"></div>
 
       <h2>Requests</h2>
       <p class="note">
         The newest 200, each with the transactions that created and settled it, so any outcome above can be checked on
-        the ledger. What was asked is decoded from the creating transaction by upstream's wire crate; requests made
+        the ledger. The small print under an outcome is upstream's name for the reason. What was asked is decoded from the creating transaction by upstream's wire crate; requests made
         with an older instruction layout show none. The address asked is shown as text, not as a link: anyone can
         make a request for any address. A request's own address can be used again once it is closed: each use is a request
         of its own here.
@@ -122,7 +122,8 @@
       <h2>Compute units per step</h2>
       <p class="note">
         Average compute units of each instruction, from the logs of the successful transactions: what the program's own
-        call used, with the programs it called.
+        call used, with the programs it called. The steps of an attested seat (one that runs in a machine whose state
+        Intel's hardware attests to) go with a seat's registration, not with a request.
       </p>
       <div id="steps" class="bars"></div>
 

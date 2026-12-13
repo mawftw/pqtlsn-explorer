@@ -1,7 +1,7 @@
 //! Reading one transaction from the ledger (an RPC `getTransaction` result, JSON encoding): who paid
 //! what, the program's instructions with their accounts named, and the token balance changes.
 
-use crate::db::{Ix, Unreleased, TokenChange};
+use crate::db::{Ix, RequestEvent, Unreleased, TokenChange};
 use base64::Engine;
 use pqtlsn_sol_wire::{account::{event, request::{EXPIRED, EXPIRED_UNRELEASED_BY_SEAT, MODE_POOL}}, ix as wire};
 use serde_json::{json, Value};
@@ -31,28 +31,12 @@ pub struct Read {
     pub log_cut: bool,
 }
 
-/// A `pqtlsn/request` event: what the program logs when a request concludes, and again when it settles.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RequestEvent {
-    /// Logged by the settlement; otherwise by what concluded the request (an `Open`, or a sealed one's `Release`).
-    pub settled: bool,
-    /// The request's state and result code after the instruction.
-    pub state: u8,
-    pub code: u32,
-    pub request: String,
-    /// The seat that served it and the key that committed it; none for a request nothing committed.
-    pub seat: Option<String>,
-    pub submitter: Option<String>,
-    /// The first answer, as the server or the requester's query made it: any bytes at all.
-    pub value: Vec<u8>,
-}
-
 pub fn read(tx: &Value, program: &str, layouts: &Value) -> Read {
     let keys = account_keys(tx);
     let meta = &tx["meta"];
     let (events, units) = own_log(tx, program);
-    let requests: Vec<RequestEvent> = events.iter().filter_map(|e| request_event(e)).collect();
-    let mut unreleased: Vec<Unreleased> = events.iter().filter_map(|e| unreleased_event(e, layouts)).collect();
+    let requests: Vec<RequestEvent> = events.iter().filter_map(|(pos, e)| request_event(*pos, e)).collect();
+    let mut unreleased: Vec<Unreleased> = events.iter().filter_map(|(_, e)| unreleased_event(e, layouts)).collect();
     // A settlement logs its own event before the one against the seat: where the log was cut between the two, the
     // first still says that the seat did not release.
     for e in requests.iter().filter(|e| e.settled && (e.state, e.code) == (EXPIRED, EXPIRED_UNRELEASED_BY_SEAT)) {
@@ -110,9 +94,9 @@ fn instructions(tx: &Value) -> impl Iterator<Item = &Value> {
 type Event = Vec<Vec<u8>>;
 
 /// What the log says of the program's own calls: the events it wrote (the `Program data:` lines written while it,
-/// not a program it called or that called it, is running), and the compute units each of its calls used, in the
+/// not a program it called or that called it, is running), each with the call that wrote it, and the compute units each of its calls used, in the
 /// order they began. A failed transaction's events never happened.
-fn own_log(tx: &Value, program: &str) -> (Vec<Event>, Vec<Option<u64>>) {
+fn own_log(tx: &Value, program: &str) -> (Vec<(usize, Event)>, Vec<Option<u64>>) {
     let b64 = base64::engine::general_purpose::STANDARD;
     // Each running program, and for ours which of its calls it is.
     let mut running: Vec<(&str, usize)> = Vec::new();
@@ -133,7 +117,7 @@ fn own_log(tx: &Value, program: &str) -> (Vec<Event>, Vec<Option<u64>>) {
             ["Program", id, "success"] | ["Program", id, "failed:", ..] if top.is_some_and(|t| t.0 == *id) => {
                 running.pop();
             }
-            ["Program", "data:", parts @ ..] if top.is_some_and(|t| t.0 == program) => events.extend(parts.iter().map(|p| b64.decode(p).ok()).collect::<Option<Event>>()),
+            ["Program", "data:", parts @ ..] if top.is_some_and(|t| t.0 == program) => events.extend(parts.iter().map(|p| b64.decode(p).ok()).collect::<Option<Event>>().map(|e| (top.unwrap().1, e))),
             _ => {}
         }
     }
@@ -152,8 +136,8 @@ fn unreleased_event(parts: &[Vec<u8>], layouts: &Value) -> Option<Unreleased> {
 }
 
 /// `[event::REQUEST_TAG, body]`, the body as the wire crate lays it out; `None` when it is of another length
-/// than it says, or of a kind the wire crate does not know.
-fn request_event(parts: &[Vec<u8>]) -> Option<RequestEvent> {
+/// than it says, or of a kind the wire crate does not know. `pos`: which of the program's calls logged it.
+fn request_event(pos: usize, parts: &[Vec<u8>]) -> Option<RequestEvent> {
     use event::request as at;
     let [tag, body] = parts else { return None };
     if tag != event::REQUEST_TAG || body.len() < at::VALUE || body.len() > at::MAX_LEN || body.len() != at::VALUE + usize::from(body[at::RESULT_LEN]) {
@@ -167,6 +151,7 @@ fn request_event(parts: &[Vec<u8>]) -> Option<RequestEvent> {
     let key = |from: usize| -> Option<[u8; 32]> { body.get(from..from + 32)?.try_into().ok() };
     let named = |from: usize| key(from).filter(|k| *k != [0; 32]).map(|k| crate::json::b58(&k));
     Some(RequestEvent {
+        pos,
         settled,
         state: body[at::STATE],
         code: u32::from_le_bytes(body[at::CODE..at::CODE + 4].try_into().ok()?),
@@ -224,7 +209,7 @@ fn program_instructions(tx: &Value, keys: &[&str], program: &str, layouts: &Valu
             let data = bs58::decode(ix["data"].as_str()?).into_vec().ok()?;
             let tag = *data.first()?;
             let is_tag = |v: &Value| v.as_u64() == Some(u64::from(tag));
-            let name = layouts["tags"].as_object()?.iter().find(|(_, v)| is_tag(v)).map(|(k, _)| k.clone());
+            let name = layouts["tags"].as_object()?.iter().find(|(_, v)| is_tag(v)).map(|(k, _)| k.clone()).or_else(|| crate::attest_name(tag).map(String::from));
             let create = name.as_deref() == Some("CREATE_REQUEST");
             let terms = if create { wire::CreateRequest::parse(&data[1..]).map(|(terms, _)| terms) } else { None };
             let indices = ix["accounts"].as_array()?;
@@ -311,6 +296,19 @@ mod tests {
         assert!(r.unreleased.is_empty());
     }
 
+    /// An attested seat's instruction takes its name from the wire crate, and one that no list has keeps its tag.
+    #[test]
+    fn an_instruction_outside_the_generated_list_is_named_only_where_upstream_names_it() {
+        let name = |tag: u8| {
+            let mut tx: Value = serde_json::from_str(include_str!("../tests/fixtures/settle.json")).unwrap();
+            for ix in tx["transaction"]["message"]["instructions"].as_array_mut().unwrap() {
+                ix["data"] = json!(bs58::encode([tag]).into_string());
+            }
+            read(&tx, PROGRAM, &serde_json::from_str(LAYOUTS).unwrap()).ixs[0].name.clone()
+        };
+        assert_eq!([name(45), name(12), name(200)], ["TDX_BUFFER_POST", "SETTLE", "tag 200"]);
+    }
+
     /// The transactions of one devnet request whose first seat did not release (only the uploads are left out).
     fn reopened() -> Vec<Value> {
         serde_json::from_str(include_str!("../tests/fixtures/reopened.json")).unwrap()
@@ -348,7 +346,7 @@ mod tests {
         // A request nothing committed names no seat and no key.
         let mut body = vec![0u8; event::request::VALUE];
         body[event::request::KIND] = event::SETTLED;
-        let e = request_event(&[event::REQUEST_TAG.to_vec(), body]).unwrap();
+        let e = request_event(0, &[event::REQUEST_TAG.to_vec(), body]).unwrap();
         assert_eq!((e.seat, e.submitter, e.value), (None, None, vec![]));
     }
 

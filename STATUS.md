@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-12_
+_Last updated: 2026-12-13_
 
 The current state, what is next, and what is open. What was done before is in git; the order of work is in
 [`PLAN.md`](PLAN.md).
@@ -15,7 +15,9 @@ The current state, what is next, and what is open. What was done before is in gi
   and `9j1ENHH8…` (expired) have the same seat, fees, outcome and settling transaction in both.
 - An earlier deployment, `6XuB9…`, stays published as it was, with its index. No more are archived (2026-12-12).
 - Plan: phase 1 is done but for 1.3's seven-day check (to 2026-12-19); Codex reviewed it on 2026-12-12 and what it found
-  right is corrected. Next is 4.1.
+  right is corrected. 4.1 is done (2026-12-13): the index keeps the program's request events, and the page says how each
+  request concluded. On devnet so far 22 fulfilled, 1 unanswered, 1 without an answer, 1 sealed, 7 expired; the same
+  numbers come from counting the events in the transactions' logs apart from our code. Next is 3.
 - The executable on the chain has the SHA-256 that upstream's `sol/DEVNET.md` gives for `1b44a7f` (checked 2026-12-12, and
   by `scripts/security-check.py` from now on).
 
@@ -27,11 +29,12 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 
 ## Known limits
 
-- The conclusion of a request (fulfilled, unanswered, no answer, faulted, or a sealed one's) is in the program's
-  `pqtlsn/request` event. `ledger.rs` reads it; the index does not keep it yet (plan 4.1).
+- How a request concluded is what the program logged (`pqtlsn/request`), not our own opening of its response. The first
+  answer is kept in the index (`request_event.value`), not shown.
 - Two requests at one address are told apart by the `CloseRequest` between them. While that transaction is still `pending`
   they show as one.
-- An attested seat's registration shows as `tag 37` to `tag 45`: twenty instructions so far.
+- An attested seat's instructions are named, but their accounts are not (`account_0`, ...): the wire crate's generated lists
+  leave them out.
 - Token and SOL amounts are whole-transaction balance changes. A settlement whose escrow moved for another reason in the
   same transaction is left out of the fees; a cost shared by several requests is split evenly between them. The fees table
   trusts that the parties of a settlement send each other nothing else in that transaction.

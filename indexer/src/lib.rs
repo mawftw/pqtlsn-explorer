@@ -1,7 +1,7 @@
 //! Decoding sol-pqtlsn accounts into plain structs. Every offset and magic comes from
 //! `pqtlsn_sol_wire`; nothing here copies a layout by hand.
 
-use pqtlsn_sol_wire::account::{self, request as rq, seat as st};
+use pqtlsn_sol_wire::{account::{self, request as rq, seat as st}, attest as at};
 
 pub mod json;
 pub mod db;
@@ -92,6 +92,23 @@ pub fn state_name(state: u8) -> &'static str {
     }
 }
 
+/// An attested seat's instructions (one that runs in a machine whose state Intel's hardware attests to). The wire crate
+/// names them in `attest`, apart from the tags its generator prints (`layouts.json`).
+pub fn attest_name(tag: u8) -> Option<&'static str> {
+    Some(match tag {
+        at::POST_TDX_CA => "POST_TDX_CA",
+        at::POST_TDX_CRL => "POST_TDX_CRL",
+        at::POST_TDX_TCB_INFO => "POST_TDX_TCB_INFO",
+        at::POST_TDX_QE_IDENTITY => "POST_TDX_QE_IDENTITY",
+        at::REGISTER_ATTESTED_SEAT => "REGISTER_ATTESTED_SEAT",
+        at::CLOSE_ATTESTATION => "CLOSE_ATTESTATION",
+        at::TDX_BUFFER_WRITE => "TDX_BUFFER_WRITE",
+        at::TDX_BUFFER_POST => "TDX_BUFFER_POST",
+        at::TDX_BUFFER_CLOSE => "TDX_BUFFER_CLOSE",
+        _ => return None,
+    })
+}
+
 pub fn mode_name(mode: u8) -> &'static str {
     match mode {
         rq::MODE_SELF => "self",
@@ -124,6 +141,16 @@ mod tests {
         assert!(decode_request(&d).is_some());
         d[7] ^= 1;
         assert!(decode_request(&d).is_none());
+    }
+
+    /// A tag has one name: the generator's tags and the attested seats' do not overlap, so neither hides the other.
+    #[test]
+    fn an_attested_seat_s_instructions_are_named_and_hide_no_other() {
+        let layouts: serde_json::Value = serde_json::from_str(ledger::LAYOUTS).unwrap();
+        let listed: Vec<u64> = layouts["tags"].as_object().unwrap().values().filter_map(|v| v.as_u64()).collect();
+        let named: Vec<u8> = (0..=255).filter(|t| attest_name(*t).is_some()).collect();
+        assert_eq!(named, [37, 38, 39, 40, 41, 42, 44, 45, 46]);
+        assert!(named.iter().all(|t| !listed.contains(&u64::from(*t))));
     }
 
     #[test]

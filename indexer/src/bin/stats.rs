@@ -6,8 +6,9 @@
 //! Reads only the index (`backfill` and `watch` fill it); asks no RPC node. With `--json`, prints
 //! the same numbers as one JSON object (what the stats page reads) instead of text.
 
-use pqtlsn_explorer_indexer::{db, rpc::Res};
-use rusqlite::{types::ValueRef, Connection};
+use pqtlsn_explorer_indexer::{db, ledger::LAYOUTS, rpc::Res};
+use pqtlsn_sol_wire::account::request as rq;
+use rusqlite::{params, types::ValueRef, Connection};
 use serde_json::{json, Map, Value};
 
 /// Every instruction of a request, failed ones too, in the order the chain ran them (`n`). An address can be used
@@ -83,26 +84,57 @@ attempt AS (
         FROM steps WHERE name IN ('COMMIT', 'REOPEN'))
     WHERE last = 1
 ),
--- Outcomes in upstream's words (its explorer's `stateWords`). A released request is opened later to
--- its conclusion (fulfilled, unanswered, no answer, faulted; a sealed one concludes as it is released). The program logs it (`pqtlsn/request`); this
--- index does not read that event yet (PLAN.md 4.1), so it is not told apart here.
--- A missing release is the seat's only where the program says so: its `pqtlsn/unreleased` event, logged at settlement
--- for a committed request the seat did not release. A request settled before any commit expired
--- without a release, and is not the seat's fault. An event of an earlier attempt is not the request's
--- end. A node keeps a transaction's log only up to a length, and anyone may settle beside noisy
--- instructions: where the settlement's log was cut, whether the program logged the seat is not known.
-logged AS (SELECT DISTINCT s.tx, s.request FROM unreleased s)
-SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat, COALESCE(committed, 0) AS committed,
-       CASE WHEN NOT settled THEN 'not settled yet'
-            WHEN released THEN 'released: the seat released the key'
-            WHEN committed AND (r.settle_tx, r.address) IN (SELECT tx, request FROM logged) THEN 'expired: the seat did not release'
-            WHEN committed AND (SELECT log_cut FROM tx WHERE id = r.settle_tx) THEN 'expired: reason not known (log cut)'
-            ELSE 'expired without a release' END AS outcome
-FROM r LEFT JOIN serving USING (request) LEFT JOIN attempt USING (request)
+-- How it ended, as the program logged it (`pqtlsn/request`): at its conclusion, and again when it settled. The state
+-- is the same in both; where a node cut the settlement's log, the conclusion's still tells.
+ended AS (
+    SELECT request, outcome, reason FROM (
+        SELECT s.request, e.state, e.code, ROW_NUMBER() OVER (PARTITION BY s.request ORDER BY s.n DESC) AS last
+        FROM steps s JOIN request_event e ON e.tx = s.tx AND e.pos = s.pos)
+    JOIN words USING (state, code) WHERE last = 1
+)
+SELECT r.*, COALESCE(serving.seat, asked_seat) AS seat, COALESCE(committed, 0) AS committed, reason,
+       CASE WHEN outcome IS NOT NULL THEN outcome
+            WHEN NOT settled THEN 'not settled yet'
+            -- A node keeps a transaction's log only up to a length, and anyone may settle beside noisy instructions.
+            WHEN released THEN 'released: outcome not known (log cut)'
+            WHEN committed THEN 'expired: reason not known (log cut)'
+            -- No log needed: only a request nothing was committed to can settle so.
+            ELSE 'expired: no committed response' END AS outcome
+FROM r LEFT JOIN serving USING (request) LEFT JOIN attempt USING (request) LEFT JOIN ended USING (request)
 ";
+
+/// A state and result code the program logged at a request's end, in upstream's words (its explorer's `stateWords`)
+/// cut short, and upstream's name for the reason (`layouts.json`) where the code has one.
+fn words(state: u8, code: u32, layouts: &Value) -> (&'static str, Option<String>) {
+    let name = |list: &str, code: u32| layouts[list][code.to_string()].as_str().map_or_else(|| format!("code {code}"), String::from);
+    match state {
+        rq::FULFILLED => ("fulfilled: the server's response answered every query", None),
+        rq::UNANSWERED => {
+            let why = if code == rq::OVER_LIMIT { "OVER_LIMIT".into() } else { name("extract_errors", code) };
+            ("unanswered: the server answered, but not the question asked", Some(why))
+        }
+        rq::NO_ANSWER => {
+            let why = match code {
+                rq::INCOMPLETE => "INCOMPLETE".into(),
+                0x100..=0x1ff => name("tls_faults", code - 0x100),
+                0x200..=0x3ff => format!("TLS alert {}", code & 0xff),
+                _ => format!("code {code}"),
+            };
+            ("no answer: the records carry no whole HTTP response", Some(why))
+        }
+        rq::FAULTED => ("faulted: the prover committed a response its own check refuses", Some(format!("{}, record {}", name("faulted", code & 0xff), code >> 8))),
+        rq::SEALED => ("sealed: only the request's recipient can read the response", None),
+        rq::RELEASED => ("released, settled unopened: no outcome was computed", None),
+        rq::EXPIRED if code == rq::EXPIRED_UNCOMMITTED => ("expired: no committed response", None),
+        rq::EXPIRED if code == rq::EXPIRED_UNRELEASED_BY_SEAT => ("expired: the seat did not release", None),
+        rq::EXPIRED if code == rq::EXPIRED_UNRELEASED => ("expired: not released, and the chain cannot tell whose fault", None),
+        _ => ("ended in a way this index does not know", Some(format!("state {state}, code {code}"))),
+    }
+}
 
 const SUMMARY: &str = "
 SELECT (SELECT COUNT(*) FROM tx) AS transactions, (SELECT COUNT(*) FROM req) AS requests,
+       (SELECT COUNT(*) FROM req WHERE settled) AS settled, (SELECT COUNT(*) FROM req WHERE settled AND released) AS released,
        (SELECT COUNT(DISTINCT seat) FROM ix JOIN tx ON tx.id = ix.tx WHERE ok AND name = 'CREATE_SEAT') AS seats,
        (SELECT GROUP_CONCAT(DISTINCT program) FROM tx) AS program,
        (SELECT MIN(block_time) FROM tx) AS first_time, (SELECT MAX(block_time) FROM tx) AS last_time,
@@ -118,12 +150,12 @@ SELECT date(created, 'unixepoch') AS day, COUNT(*) AS requests
 FROM req WHERE created IS NOT NULL GROUP BY 1 ORDER BY 1
 ";
 
-const OUTCOMES: &str = "SELECT outcome, COUNT(*) AS requests FROM req GROUP BY 1 ORDER BY 2 DESC";
+const OUTCOMES: &str = "SELECT outcome, COUNT(*) AS requests FROM req GROUP BY 1 ORDER BY 2 DESC, 1";
 
 /// The newest requests, each with what is needed to check it: its terms (where the wire crate
 /// decodes them), and the transactions that created and settled it.
 const REQUEST_LIST: &str = "
-SELECT r.address AS request, r.created, r.outcome, r.seat,
+SELECT r.address AS request, r.created, r.outcome, r.reason, r.seat,
        json_extract(r.fields, '$.url') AS url, json_extract(r.fields, '$.mode') AS mode,
        json_extract(r.fields, '$.prover_fee') AS prover_fee, json_extract(r.fields, '$.seat_fee') AS seat_fee,
        (SELECT decimals FROM token_change c WHERE c.mint = r.mint LIMIT 1) AS decimals,
@@ -350,7 +382,8 @@ fn run() -> Res<()> {
                 "requests" => {
                     let when = g("created").as_i64().map_or_else(|| "?".to_string(), |t| t.to_string());
                     let url = g("url").as_str().unwrap_or("(terms not decoded)").escape_debug().to_string();
-                    println!("  {}  {when}  {:<34}  {url}", text(&g("request")), text(&g("outcome")));
+                    let why = g("reason").as_str().map_or_else(String::new, |r| format!(" ({r})"));
+                    println!("  {}  {when}  {}{why}  {url}", text(&g("request")), text(&g("outcome")));
                 }
                 "seats" => {
                     let (sealed, released) = (num(&g("sealed")), num(&g("released")));
@@ -402,6 +435,14 @@ type Rows = Vec<Map<String, Value>>;
 
 /// The summary and every section, each a list of rows.
 fn compute(db: &Connection) -> Res<(Map<String, Value>, Vec<(&'static str, Rows)>)> {
+    let layouts: Value = serde_json::from_str(LAYOUTS).map_err(|e| e.to_string())?;
+    db.execute_batch("DROP TABLE IF EXISTS temp.words; CREATE TEMP TABLE words (state, code, outcome, reason)").map_err(|e| e.to_string())?;
+    let mut q = db.prepare("SELECT DISTINCT state, code FROM request_event").map_err(|e| e.to_string())?;
+    for end in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())? {
+        let (state, code) = end.map_err(|e| e.to_string())?;
+        let (outcome, reason) = words(state, code, &layouts);
+        db.execute("INSERT INTO words VALUES (?1, ?2, ?3, ?4)", params![state, code, outcome, reason]).map_err(|e| e.to_string())?;
+    }
     // Tables, not views: each is read many times, and a reading would work it out again. In this order: a later one reads
     // the earlier ones.
     for (name, sql) in [("step", STEP), ("req", REQUESTS), ("answers", ANSWERS), ("owners", OWNER_OF), ("prover_of", PROVER_OF), ("requester_of", REQUESTER_OF), ("part", PART)] {
@@ -443,9 +484,23 @@ fn rows(db: &Connection, sql: &str) -> Res<Rows> {
 mod tests {
     use super::*;
     use pqtlsn_explorer_indexer::ledger;
-    use pqtlsn_explorer_indexer::db::{add_tx, Ix, Unreleased, TokenChange, Tx};
+    use pqtlsn_explorer_indexer::db::{add_tx, Ix, RequestEvent, Unreleased, TokenChange, Tx};
 
     const MINT: &str = "mint";
+
+    /// What the program logs at the end of a request: for an instruction with `("ends", "<state> <code>")` beside its
+    /// accounts, and for a settlement marked `unreleased`.
+    fn logs(ixs: &[Ix]) -> Vec<RequestEvent> {
+        ixs.iter().enumerate().filter_map(|(pos, ix)| {
+            let ends = match ix.accounts.get("ends").and_then(Value::as_str) {
+                Some(e) => e,
+                None if ix.name == "SETTLE" && ix.accounts.contains_key("unreleased") => "7 2",
+                None => return None,
+            };
+            let (state, code) = ends.split_once(' ').unwrap();
+            Some(RequestEvent { pos, settled: ix.name == "SETTLE", state: state.parse().unwrap(), code: code.parse().unwrap(), request: ix.accounts["request"].as_str().unwrap().into(), seat: None, submitter: None, value: vec![] })
+        }).collect()
+    }
 
     /// One transaction holding one program instruction with the given named accounts.
     fn tx(db: &mut Connection, n: u32, ok: bool, payer: &str, name: &str, accounts: &[(&str, &str)], tokens: &[(&str, i64)]) {
@@ -456,7 +511,8 @@ mod tests {
         let tokens: Vec<TokenChange> = tokens.iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
         // A settlement whose seat never released carries the program's event.
         let unreleased: Vec<Unreleased> = accounts.iter().any(|(k, _)| *k == "unreleased").then(|| Unreleased { request: ix.accounts["request"].as_str().unwrap().into(), seat: "S".into() }).into_iter().collect();
-        add_tx(db, &t, &[ix], &tokens, &unreleased).unwrap();
+        let requests = if ok { logs(std::slice::from_ref(&ix)) } else { vec![] };
+        add_tx(db, &t, &[ix], &tokens, &unreleased, &requests).unwrap();
     }
 
     type Step<'a> = (&'a str, &'a [(&'a str, &'a str)]);
@@ -466,7 +522,7 @@ mod tests {
         let t = Tx { signature: &format!("at{slot}-{position}"), program: "prog", slot, block_time: Some(86_400), ok: true, payer, fee: 5000, compute_units: Some(900), payer_delta: -5000, log_cut: false, position: Some(position) };
         let ixs: Vec<Ix> = steps.iter().map(|(name, acc)| Ix { name: name.to_string(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None, units: None }).collect();
         let tokens: Vec<TokenChange> = tokens.iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
-        add_tx(db, &t, &ixs, &tokens, &[]).unwrap();
+        add_tx(db, &t, &ixs, &tokens, &[], &logs(&ixs)).unwrap();
     }
 
     /// The fees section as (role, amount, settlements).
@@ -480,7 +536,7 @@ mod tests {
     }
 
     /// Five requests under one seat: released, not released by the seat (a failed release does not
-    /// count), expired without a release (twice) and still open.
+    /// count), expired without a commitment, expired with nobody to blame, and still open.
     #[test]
     fn outcomes_seat_rates_and_fees_follow_the_instructions() {
         let mut db = db::open(":memory:").unwrap();
@@ -509,23 +565,25 @@ mod tests {
         let settle = |r: &'static str| -> Vec<(&'static str, &'static str)> {
             vec![("request", r), ("escrow", "E"), ("seat", "S"), ("prover_token", "PT"), ("requester_token", "RT"), ("seat_owner_token", "OT"), ("builder_token", "BT"), ("mint", MINT)]
         };
-        step(&mut db, true, "x", "SETTLE", &settle("A"), &[("E", -3_000_000), ("PT", 2_000_000), ("OT", 1_000_000)]);
+        step(&mut db, true, "x", "SETTLE", &[settle("A"), vec![("ends", "4 0")]].concat(), &[("E", -3_000_000), ("PT", 2_000_000), ("OT", 1_000_000)]);
         // B's seat never released: the program logs it.
         let unreleased_b: Vec<_> = settle("B").into_iter().chain([("unreleased", "S")]).collect();
         step(&mut db, true, "x", "SETTLE", &unreleased_b, &[("E", -1_000_000), ("RT", 1_000_000)]);
-        step(&mut db, true, "x", "SETTLE", &settle("C"), &[]);
-        // E was sealed and never released, but the program did not log the seat: no
-        // proof, and not counted against the seat.
-        step(&mut db, true, "x", "SETTLE", &settle("E"), &[]);
+        step(&mut db, true, "x", "SETTLE", &[settle("C"), vec![("ends", "7 1")]].concat(), &[]);
+        // E was committed and never released, but the program did not log the seat (the asymmetric engine: it cannot tell
+        // a seat that did not release from a prover whose proof failed): not counted against the seat.
+        step(&mut db, true, "x", "SETTLE", &[settle("E"), vec![("ends", "7 6")]].concat(), &[]);
 
         let (summary, s) = compute(&db).unwrap();
         assert_eq!(summary["requests"], json!(5));
         assert_eq!(summary["seats"], json!(1));
 
         let outcome = |o: &str| section(&s, "outcomes").iter().find(|r| r["outcome"] == json!(o)).map(|r| r["requests"].clone());
-        assert_eq!(outcome("released: the seat released the key"), Some(json!(1)));
+        assert_eq!(outcome("fulfilled: the server's response answered every query"), Some(json!(1)));
         assert_eq!(outcome("expired: the seat did not release"), Some(json!(1)));
-        assert_eq!(outcome("expired without a release"), Some(json!(2)));
+        assert_eq!(outcome("expired: no committed response"), Some(json!(1)));
+        assert_eq!(outcome("expired: not released, and the chain cannot tell whose fault"), Some(json!(1)));
+        assert_eq!((&summary["settled"], &summary["released"]), (&json!(4), &json!(1)));
         assert_eq!(outcome("not settled yet"), Some(json!(1)));
 
         let seats = section(&s, "seats");
@@ -547,7 +605,7 @@ mod tests {
         let list = section(&s, "requests");
         assert_eq!(list.len(), 5);
         let a = list.iter().find(|r| r["request"] == json!("A")).unwrap();
-        assert_eq!(a["outcome"], json!("released: the seat released the key"));
+        assert_eq!(a["outcome"], json!("fulfilled: the server's response answered every query"));
         assert!(a["url"].as_str().unwrap().starts_with("https://example.org/"));
         assert_eq!(a["create_signature"], json!("sig5"));
         assert!(a["settle_signature"].as_str().is_some());
@@ -577,20 +635,21 @@ mod tests {
             ("REOPEN", &[("request", "A"), ("prover_token", "PT")], "x", Some("S1")),
             ("COMMIT", &[("submitter", "p2"), ("request", "A"), ("seat", "S2")], "p2", None),
             ("RELEASE", &[("payer", "x"), ("request", "A"), ("seat", "S2")], "x", None),
-            ("SETTLE", &[("request", "A"), ("seat", "S2")], "x", None),
+            ("SETTLE", &[("request", "A"), ("seat", "S2"), ("ends", "4 0")], "x", None),
             // B: its one attempt ends at Reopen, and nobody tries again. It expires with no seat at
             // fault for the end, and the settlement names a stranger's account as the seat.
             ("CREATE_REQUEST", &[("requester", "rq"), ("request", "B")], "rq", None),
             ("COMMIT", &[("submitter", "p1"), ("request", "B"), ("seat", "S1")], "p1", None),
             ("REOPEN", &[("request", "B"), ("prover_token", "PT")], "x", Some("S1")),
-            ("SETTLE", &[("request", "B"), ("seat", "zzz")], "x", None),
+            ("SETTLE", &[("request", "B"), ("seat", "zzz"), ("ends", "7 1")], "x", None),
         ];
         for (n, (name, acc, payer, unreleased)) in steps.iter().enumerate() {
             let t = Tx { signature: &format!("r{n}"), program: "prog", slot: n as u64, block_time: Some(86_400), ok: true, payer, fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false, position: None };
             let ix = Ix { name: name.to_string(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None, units: None };
             let request = acc.iter().find(|(k, _)| *k == "request").unwrap().1;
             let unreleased: Vec<Unreleased> = unreleased.iter().map(|s| Unreleased { request: request.into(), seat: s.to_string() }).collect();
-            add_tx(&mut db, &t, &[ix], &[], &unreleased).unwrap();
+            let requests = logs(std::slice::from_ref(&ix));
+            add_tx(&mut db, &t, &[ix], &[], &unreleased, &requests).unwrap();
         }
         let (_, s) = compute(&db).unwrap();
         let seats: Vec<_> = section(&s, "seats").iter().map(|r| (r["seat"].as_str().unwrap(), r["sealed"].as_i64().unwrap(), r["released"].as_i64().unwrap())).collect();
@@ -598,8 +657,8 @@ mod tests {
         let days: Vec<_> = section(&s, "seat_days").iter().map(|r| (r["seat"].as_str().unwrap(), r["released"].as_i64().unwrap(), r["unreleased"].as_i64().unwrap())).collect();
         assert_eq!(days, [("S1", 0, 2), ("S2", 1, 0)]);
         let request = |r: &str| section(&s, "requests").iter().find(|x| x["request"] == json!(r)).map(|x| (x["outcome"].clone(), x["seat"].clone())).unwrap();
-        assert_eq!(request("A"), (json!("released: the seat released the key"), json!("S2")));
-        assert_eq!(request("B"), (json!("expired without a release"), json!("S1")));
+        assert_eq!(request("A"), (json!("fulfilled: the server's response answered every query"), json!("S2")));
+        assert_eq!(request("B"), (json!("expired: no committed response"), json!("S1")));
         let provers: Vec<_> = section(&s, "provers").iter().map(|r| (r["prover"].as_str().unwrap(), r["requests"].as_i64().unwrap(), r["released"].as_i64().unwrap(), r["transactions"].as_f64().unwrap())).collect();
         assert_eq!(provers, [("p1", 2, 0, 1.0), ("p2", 1, 1, 1.0)]);
         // Both provers of A count as provers, and the request is counted once for those who paid beside them.
@@ -619,35 +678,85 @@ mod tests {
         for (n, tx) in txs.iter().enumerate() {
             let r = ledger::read(tx, PROGRAM, &layouts);
             let t = Tx { signature: &format!("sig{n}"), program: PROGRAM, slot: r.slot, block_time: r.block_time, ok: r.ok, payer: &r.payer, fee: r.fee, compute_units: r.compute_units, payer_delta: r.payer_delta, log_cut: r.log_cut, position: r.position };
-            add_tx(&mut db, &t, &r.ixs, &r.tokens, &r.unreleased).unwrap();
+            add_tx(&mut db, &t, &r.ixs, &r.tokens, &r.unreleased, &r.requests).unwrap();
         }
         let (_, s) = compute(&db).unwrap();
         let mut seats: Vec<_> = section(&s, "seats").iter().map(|r| (r["seat"].as_str().unwrap(), r["sealed"].clone(), r["released"].clone())).collect();
         seats.sort_by_key(|r| r.0);
         assert_eq!(seats, [("45ZZ5UEYGKhFL3dXVvCVZyUBBGtKzpfnsNwJCiEkgCuR", json!(1), json!(0)), ("4v8NQk8sTnjFBDBncGNHsPL9TaWpNFaXR9e6fRbeZCnY", json!(1), json!(1))]);
         let outcomes: Vec<_> = section(&s, "requests").iter().map(|r| r["outcome"].as_str().unwrap()).collect();
-        assert_eq!(outcomes, ["released: the seat released the key"]);
+        assert_eq!(outcomes, ["fulfilled: the server's response answered every query"]);
         // What the request offered its seat, and the builders' twentieth on top; its requester proved it, so no prover's fee.
         let fee = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
         assert_eq!((fee("seat owner"), fee("builder"), fee("prover")), (Some(json!(67_000_000)), Some(json!(3_350_000)), None));
     }
 
-    /// Anyone may settle, beside instructions that log until the node cuts the log: the program's
-    /// event is then lost. The seat must not pass for one that was never at fault.
+    /// Anyone may settle, beside instructions that log until the node cuts the log: the settlement's event is then lost.
+    /// What the conclusion logged before still counts, and what is not known is said so: a seat must not pass for one that
+    /// was never at fault.
     #[test]
     fn a_settlement_whose_log_was_cut_is_not_called_faultless() {
         let mut db = db::open(":memory:").unwrap();
-        for (n, (name, request, log_cut)) in [("CREATE_REQUEST", "A", false), ("COMMIT", "A", false), ("SETTLE", "A", true), ("CREATE_REQUEST", "B", false), ("SETTLE", "B", true), ("CREATE_REQUEST", "C", true)].iter().enumerate() {
-            let t = Tx { signature: &format!("c{n}"), program: "prog", slot: n as u64, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: *log_cut, position: None };
-            let ix = Ix { name: name.to_string(), tag: 0, accounts: [("request".to_string(), json!(request)), ("seat".to_string(), json!("S"))].into_iter().collect(), fields: None, units: None };
-            add_tx(&mut db, &t, &[ix], &[], &[]).unwrap();
+        let mut n = 0;
+        let mut step = |db: &mut Connection, name: &str, request: &str, ends: &str| {
+            n += 1;
+            // Every settlement's log is cut; so is the creation of C's, which ended no attempt.
+            let log_cut = name == "SETTLE" || (name, request) == ("CREATE_REQUEST", "C");
+            let t = Tx { signature: &format!("c{n}"), program: "prog", slot: n, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut, position: None };
+            let ix = Ix { name: name.into(), tag: 0, accounts: [("request", request), ("seat", "S"), ("ends", ends)].iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), json!(v))).collect(), fields: None, units: None };
+            let requests = logs(std::slice::from_ref(&ix));
+            add_tx(db, &t, &[ix], &[], &[], &requests).unwrap();
+        };
+        for (request, steps) in [("A", &["CREATE_REQUEST", "COMMIT", "SETTLE"][..]), ("B", &["CREATE_REQUEST", "SETTLE"]), ("C", &["CREATE_REQUEST"]), ("D", &["CREATE_REQUEST", "COMMIT", "RELEASE", "OPEN", "SETTLE"]), ("E", &["CREATE_REQUEST", "COMMIT", "RELEASE", "SETTLE"])] {
+            for name in steps {
+                step(&mut db, name, request, if *name == "OPEN" { "5 46" } else { "" });
+            }
         }
         let (summary, s) = compute(&db).unwrap();
-        let outcome = |r: &str| section(&s, "requests").iter().find(|x| x["request"] == json!(r)).unwrap()["outcome"].clone();
-        assert_eq!(outcome("A"), json!("expired: reason not known (log cut)"));
+        let end = |r: &str| section(&s, "requests").iter().find(|x| x["request"] == json!(r)).map(|x| (x["outcome"].as_str().unwrap().to_string(), x["reason"].as_str().map(String::from))).unwrap();
+        assert_eq!(end("A"), ("expired: reason not known (log cut)".into(), None));
         // Nothing was committed for B: no seat could miss a release, whatever the log held.
-        assert_eq!(outcome("B"), json!("expired without a release"));
-        assert_eq!(summary["cut_logs"], json!(2));
+        assert_eq!(end("B"), ("expired: no committed response".into(), None));
+        assert_eq!(end("C"), ("not settled yet".into(), None));
+        assert_eq!(end("D"), ("unanswered: the server answered, but not the question asked".into(), Some("TargetTypeMismatch".into())));
+        assert_eq!(end("E"), ("released: outcome not known (log cut)".into(), None));
+        assert_eq!(summary["cut_logs"], json!(4));
+    }
+
+    /// An event belongs to the instruction that logged it: two requests at one address may end in one transaction.
+    #[test]
+    fn each_request_at_an_address_has_the_outcome_its_own_instruction_logged() {
+        let mut db = db::open(":memory:").unwrap();
+        let a = |ends: &'static str| -> Vec<(&'static str, &'static str)> { vec![("request", "A"), ("ends", ends)] };
+        let one: &[(&str, &str)] = &[("request", "A")];
+        at(&mut db, (1, 0), "x", &[("CREATE_REQUEST", one), ("COMMIT", one), ("RELEASE", one), ("OPEN", &a("4 0"))], &[]);
+        // Concluded and not settled: its end is known all the same.
+        let outcomes = |db: &Connection| -> Vec<String> { let (_, s) = compute(db).unwrap(); section(&s, "requests").iter().map(|r| r["outcome"].as_str().unwrap().split(':').next().unwrap().to_string()).collect() };
+        assert_eq!(outcomes(&db), ["fulfilled"]);
+        at(&mut db, (2, 0), "x", &[("SETTLE", &a("4 0")), ("CLOSE_REQUEST", one), ("CREATE_REQUEST", one), ("SETTLE", &a("7 1"))], &[]);
+        assert_eq!(outcomes(&db), ["expired", "fulfilled"]);
+    }
+
+    /// Every end the wire crate knows has words of its own, with upstream's name for the reason; one it does not know
+    /// is said to be unknown, with its numbers.
+    #[test]
+    fn every_end_has_its_words() {
+        let layouts: Value = serde_json::from_str(LAYOUTS).unwrap();
+        let w = |state, code| { let (o, r) = words(state, code, &layouts); format!("{}{}", o.split([':', ',']).next().unwrap(), r.map_or(String::new(), |r| format!(" ({r})"))) };
+        assert_eq!(w(rq::FULFILLED, 0), "fulfilled");
+        assert_eq!(w(rq::UNANSWERED, 46), "unanswered (TargetTypeMismatch)");
+        assert_eq!(w(rq::UNANSWERED, rq::OVER_LIMIT), "unanswered (OVER_LIMIT)");
+        assert_eq!(w(rq::UNANSWERED, 99), "unanswered (code 99)");
+        assert_eq!(w(rq::NO_ANSWER, 0x107), "no answer (TRUNCATED)");
+        assert_eq!(w(rq::NO_ANSWER, rq::INCOMPLETE), "no answer (INCOMPLETE)");
+        assert_eq!(w(rq::NO_ANSWER, 0x200 | 2 << 8 | 40), "no answer (TLS alert 40)");
+        assert_eq!(w(rq::FAULTED, 3 << 8 | 1), "faulted (BAD_TAG, record 3)");
+        assert_eq!(w(rq::SEALED, 0), "sealed");
+        assert_eq!(w(rq::RELEASED, 0), "released");
+        let expired: std::collections::HashSet<_> = [rq::EXPIRED_UNCOMMITTED, rq::EXPIRED_UNRELEASED_BY_SEAT, rq::EXPIRED_UNRELEASED].map(|c| words(rq::EXPIRED, c, &layouts).0).into();
+        assert_eq!(expired.len(), 3);
+        assert_eq!(w(rq::EXPIRED, 5), "ended in a way this index does not know (state 7, code 5)");
+        assert_eq!(w(255, u32::MAX), "ended in a way this index does not know (state 255, code 4294967295)");
     }
 
     /// The program takes a WRITE or a CLOSE_BUFFER for any address, so anyone can name a request that never
@@ -680,7 +789,7 @@ mod tests {
         step(&mut db, true, "rq", "CREATE_REQUEST", &[("requester", "rq"), ("seat", "S1"), ("template", "T")], &[("E", 20)]);
         step(&mut db, true, "p1", "COMMIT", &[("submitter", "p1"), ("seat", "S1")], &[]);
         step(&mut db, true, "p1", "RELEASE", &[("seat", "S1")], &[]);
-        step(&mut db, true, "x", "SETTLE", &settle, &[("E", -20), ("PT", 20)]); // sig5
+        step(&mut db, true, "x", "SETTLE", &[&settle[..], &[("ends", "4 0")]].concat(), &[("E", -20), ("PT", 20)]); // sig5
         // A close that failed ends nothing.
         step(&mut db, false, "x", "CLOSE_REQUEST", &[], &[]);
         step(&mut db, true, "rq", "CLOSE_REQUEST", &[], &[]);
@@ -698,7 +807,7 @@ mod tests {
         let list: Vec<_> = section(&s, "requests").iter().map(|r| ["request", "outcome", "seat", "create_signature", "settle_signature", "url"].map(|k| r[k].as_str().unwrap().to_string())).collect();
         assert_eq!(list, [
             ["A", "expired: the seat did not release", "S2", "sig9", "sig11", "https://example.org/9"],
-            ["A", "released: the seat released the key", "S1", "sig2", "sig5", "https://example.org/2"],
+            ["A", "fulfilled: the server's response answered every query", "S1", "sig2", "sig5", "https://example.org/2"],
         ]);
         let provers: Vec<_> = section(&s, "provers").iter().map(|r| (r["prover"].as_str().unwrap(), r["requests"].as_i64().unwrap(), r["released"].as_i64().unwrap())).collect();
         assert_eq!(provers, [("p1", 1, 1), ("p2", 1, 0)]);
@@ -814,7 +923,7 @@ mod tests {
         let mut db = db::open(":memory:").unwrap();
         let t = Tx { signature: "s", program: "prog", slot: 1, block_time: None, ok: true, payer: "x", fee: 5000, compute_units: Some(900_000), payer_delta: -5000, log_cut: false, position: None };
         let ix = |name: &str, units| Ix { name: name.into(), tag: 0, accounts: Map::new(), fields: None, units };
-        add_tx(&mut db, &t, &[ix("RELEASE", Some(70_000)), ix("OPEN", Some(380_000)), ix("SETTLE", None)], &[], &[]).unwrap();
+        add_tx(&mut db, &t, &[ix("RELEASE", Some(70_000)), ix("OPEN", Some(380_000)), ix("SETTLE", None)], &[], &[], &[]).unwrap();
         let (_, s) = compute(&db).unwrap();
         let steps: Vec<_> = section(&s, "steps").iter().map(|r| (r["step"].as_str().unwrap(), r["compute_units"].as_f64().unwrap())).collect();
         assert_eq!(steps, [("OPEN", 380_000.0), ("RELEASE", 70_000.0)]);
@@ -848,7 +957,7 @@ mod tests {
         };
         let moved: Vec<TokenChange> = [("E-A", -24), ("P-A", 24), ("E-B", -20), ("P-B", 20)].iter().map(|(a, d)| TokenChange { account: a.to_string(), mint: MINT.into(), decimals: 6, delta: *d }).collect();
         let t = Tx { signature: "both", program: "prog", slot: 9, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false, position: None };
-        add_tx(&mut db, &t, &[settle("A"), settle("B")], &moved, &[]).unwrap();
+        add_tx(&mut db, &t, &[settle("A"), settle("B")], &moved, &[], &[]).unwrap();
         let (_, s) = compute(&db).unwrap();
         let amount = |role: &str| section(&s, "fees").iter().find(|r| r["role"] == json!(role)).map(|r| r["amount"].clone());
         assert_eq!((amount("prover"), amount("prover's bond, returned")), (Some(json!(40)), Some(json!(4))));
@@ -863,9 +972,9 @@ mod tests {
         tx(&mut db, 2, true, "pv", "COMMIT", &[("request", "A"), ("seat", "S"), ("submitter", "pv")], &[]);
         let ix = |name: &str| Ix { name: name.into(), tag: 0, fields: None, units: None, accounts: [("request".to_string(), json!("A"))].into_iter().collect() };
         let t = Tx { signature: "end", program: "prog", slot: 3, block_time: Some(86_400), ok: true, payer: "x", fee: 5000, compute_units: Some(1), payer_delta: -5000, log_cut: false, position: None };
-        add_tx(&mut db, &t, &[ix("REOPEN"), ix("SETTLE")], &[], &[Unreleased { request: "A".into(), seat: "S".into() }]).unwrap();
+        add_tx(&mut db, &t, &[ix("REOPEN"), ix("SETTLE")], &[], &[Unreleased { request: "A".into(), seat: "S".into() }], &[]).unwrap();
         let (_, s) = compute(&db).unwrap();
-        assert_eq!(section(&s, "requests")[0]["outcome"], json!("expired without a release"));
+        assert_eq!(section(&s, "requests")[0]["outcome"], json!("expired: no committed response"));
         assert_eq!((section(&s, "seats")[0]["sealed"].clone(), section(&s, "seats")[0]["released"].clone()), (json!(1), json!(0)));
     }
 
@@ -917,7 +1026,7 @@ mod tests {
             let t = Tx { signature: &sig, program: "prog", slot: u64::from(n), block_time: Some(86_400), ok, payer, fee: 5000, compute_units: Some(1000), payer_delta: -7000, log_cut: false, position: None };
             let ix = Ix { name: name.into(), tag: 0, accounts: acc.iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields, units: None };
             let tokens = [TokenChange { account: "tok".into(), mint: MINT.into(), decimals: 6, delta: 1 }];
-            add_tx(db, &t, &[ix], if name == "SETTLE" { &tokens } else { &[] }, &[]).unwrap();
+            add_tx(db, &t, &[ix], if name == "SETTLE" { &tokens } else { &[] }, &[], &[]).unwrap();
         };
         let terms = |fee: u64| Some(json!({ "url": "https://example.org/", "prover_fee": fee, "seat_fee": 0 }));
         // pv proves A and B for rq, offered 2 and 3; it also sends a failed SEAL for A.
@@ -1030,7 +1139,7 @@ mod tests {
             let (mint, delta) = if *request == "D" { (MINT, 500) } else { ("FAKE", i64::MAX) };
             let change = |account: &str, mint: &str, delta: i64| TokenChange { account: account.into(), mint: mint.into(), decimals: 6, delta };
             let tokens = [change("E", MINT, -7), change("RT", MINT, 7), change("EVIL", mint, delta)];
-            add_tx(&mut db, &t, &[ix], &tokens, &[]).unwrap();
+            add_tx(&mut db, &t, &[ix], &tokens, &[], &[]).unwrap();
         }
         let (_, s) = compute(&db).unwrap();
         let fees = section(&s, "fees");
@@ -1049,7 +1158,7 @@ mod tests {
                 let fee = if i == 0 { u64::MAX } else { i64::MAX as u64 };
                 let fields = (j == 0).then(|| json!({ "url": "https://x/\0\u{202e}<script>alert(1)</script>\"'&", "prover_fee": fee, "seat_fee": fee }));
                 let ix = Ix { name: name.to_string(), tag: 0, accounts: [("request", r.as_str()), ("requester", "rq"), ("submitter", "pv")].iter().map(|(k, v)| (k.to_string(), json!(v))).collect(), fields, units: None };
-                add_tx(&mut db, &t, &[ix], &[], &[]).unwrap();
+                add_tx(&mut db, &t, &[ix], &[], &[], &[]).unwrap();
             }
         }
         let (_, s) = compute(&db).unwrap();

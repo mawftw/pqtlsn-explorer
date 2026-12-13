@@ -72,7 +72,7 @@ Only what a page that keeps nothing cannot show.
 
 | # | Work | Done when |
 |---|---|---|
-| 4.1 | How closed requests concluded (fulfilled, unanswered, no answer, faulted). The ledger has what is needed, but our index drops the `WRITE` and `RELEASE` data, and the last two outcomes need the records' authentication checked as well. First a short trial | We note the outcomes of live requests, wait until they close, and rebuild the same outcomes from kept transactions alone. If that fails, we write down why and stop. The program now logs this itself (`pqtlsn/request`), so for this deployment it is read from the event |
+| 4.1 | How closed requests concluded (fulfilled, unanswered, no answer, faulted). The ledger has what is needed, but our index drops the `WRITE` and `RELEASE` data, and the last two outcomes need the records' authentication checked as well. First a short trial | We note the outcomes of live requests, wait until they close, and rebuild the same outcomes from kept transactions alone. If that fails, we write down why and stop. The program now logs this itself (`pqtlsn/request`), so it is read from the event: done 2026-12-13 |
 | 4.2 | History of the programs built on sol-pqtlsn: registry sentry, lockfile, escrow, feeds. Start with the sentry, the busiest (30 transactions so far, against 5 to 18) | Each program's actions are listed with ledger links, decoded only through upstream's crates |
 | 4.3 | Owners seen across deployments, from the one archive we have (`6XuB9…`; no more are made) | An owner's row links its record in both |
 
@@ -117,7 +117,7 @@ Sizes are guesses, in working sessions.
 | Order | Phase | Size | Needs from the maintainer |
 |---|---|---|---|
 | 1 | 1 (done but for 1.3's seven days) | 4 to 5 | nothing |
-| 2 | 4.1 | 1 to 2 | nothing |
+| 2 | 4.1 (done) | 1 to 2 | nothing |
 | 3 | 3 | 2 | nothing |
 | 4 | 5, steps 1 and 2 | 2 | a devnet wallet with faucet SOL |
 | 5 | 5, steps 3 to 5 | 2, then upkeep | D2 |

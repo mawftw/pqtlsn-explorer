@@ -62,7 +62,6 @@ fn run() -> Res<()> {
             return Err(format!("{sig}: not returned by the endpoint; run again to finish reading an older index's transactions"));
         }
     }
-    db::all_read(&db)?;
 
     // Signatures missed on an earlier run: try them again first.
     let missed = db::pending(&db)?;
@@ -153,7 +152,7 @@ fn read_into(db: &mut rusqlite::Connection, rpc: &str, program: &str, layouts: &
         log_cut: r.log_cut,
         position: r.position,
     };
-    db::add_tx(db, &t, &r.ixs, &r.tokens, &r.unreleased)?;
+    db::add_tx(db, &t, &r.ixs, &r.tokens, &r.unreleased, &r.requests)?;
     for ix in &r.ixs {
         let subject = ix.accounts.get("request").or_else(|| ix.accounts.get("seat")).and_then(Value::as_str).unwrap_or("");
         let failed = if r.ok { "" } else { "  (failed)" };

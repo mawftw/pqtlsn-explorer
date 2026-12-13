@@ -79,6 +79,7 @@ code { font-family: var(--mono); font-size: 0.9em; color: var(--ink-dim); }
 .bar-row { display: grid; grid-template-columns: minmax(140px, 260px) 1fr minmax(70px, auto); align-items: center; gap: 12px; font-size: 14px; padding: 2px 0; }
 .bar-row:hover .bar { filter: brightness(1.15); }
 .bar-label { color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-label small { display: block; white-space: normal; color: var(--ink-faint); line-height: 1.25; }
 .bar-track { display: block; height: 10px; background: var(--card); border-radius: 4px; overflow: hidden; }
 .bar { display: block; height: 100%; min-width: 2px; background: var(--violet); border-radius: 0 4px 4px 0; }
 .bar.good { background: var(--mint); }
@@ -100,6 +101,7 @@ footer { margin: 48px 0 40px; padding-top: 16px; border-top: 1px solid var(--lin
 .badge.o-good { color: var(--mint); }
 .badge.o-warn { color: var(--sand); }
 .badge.o-bad { color: var(--rose); }
+.reason { display: block; margin-top: 2px; color: var(--ink-faint); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 td.url { font-family: var(--mono); font-size: 13px; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-dim); }
 td.txs { white-space: nowrap; }
 /* A seat's last 30 days: one square a day. */

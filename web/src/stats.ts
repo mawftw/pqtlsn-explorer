@@ -36,14 +36,14 @@ function addr(a: Row[string] | undefined): Node {
 }
 
 /** A horizontal bar list: one row per item, the bar's length its share of the largest. */
-function bars(target: HTMLElement, items: { label: string; value: number; text: string; tone?: string }[]) {
+function bars(target: HTMLElement, items: { label: string; value: number; text: string; tone?: string; note?: string }[]) {
   const max = Math.max(1, ...items.map((i) => i.value));
   target.replaceChildren(
     ...items.map((i) =>
       el(
         "div",
         { class: "bar-row", title: `${i.label}: ${i.text}` },
-        el("span", { class: "bar-label" }, i.label),
+        el("span", { class: "bar-label" }, i.label, ...(i.note ? [el("small", {}, i.note)] : [])),
         el("span", { class: "bar-track" }, el("span", { class: `bar ${i.tone ?? ""}`, style: `width:${(i.value / max) * 100}%` })),
         el("span", { class: "bar-value" }, i.text),
       ),
@@ -65,20 +65,25 @@ function txLink(sig: Row[string] | undefined, label: string): Node {
   return el("a", { class: "addr", href: `https://explorer.solana.com/tx/${s}?cluster=${CLUSTER}`, title: s }, label);
 }
 
-/** Short outcome labels for the requests table; the full one is the badge's tooltip. */
-const OUTCOME_SHORT: Record<string, string> = {
-  "released: the seat released the key": "released",
-  "expired without a release": "expired",
-  "expired: the seat did not release": "unreleased",
-  "expired: reason not known (log cut)": "log cut",
-  "not settled yet": "open",
-};
+/** An outcome's short label for the requests table (the full one is the badge's tooltip) and its tone. */
+function ending(outcome: string): { label: string; tone: string } {
+  const label = outcome.split(/[:,(]/)[0].trim();
+  if (outcome === "expired: the seat did not release") return { label: "unreleased", tone: "bad" };
+  if (label === "not settled yet") return { label: "open", tone: "" };
+  return { label, tone: label === "fulfilled" || label === "sealed" ? "good" : label === "faulted" ? "bad" : "warn" };
+}
 
-const OUTCOME_TONE: Record<string, string> = {
-  "released: the seat released the key": "good",
-  "expired without a release": "warn",
-  "expired: the seat did not release": "bad",
-  "expired: reason not known (log cut)": "warn",
+/** The steps that only an attested seat takes (one in a machine whose state Intel's hardware attests to), in plain words. */
+const STEP_NOTE: Record<string, string> = {
+  POST_TDX_CA: "attested seat: keeps an Intel certificate on the chain",
+  POST_TDX_CRL: "attested seat: keeps Intel's list of revoked certificates",
+  POST_TDX_TCB_INFO: "attested seat: keeps Intel's list of platform versions it trusts",
+  POST_TDX_QE_IDENTITY: "attested seat: keeps the identity of Intel's signing enclave",
+  REGISTER_ATTESTED_SEAT: "attested seat: checks the machine's proof and records it, or renews it",
+  CLOSE_ATTESTATION: "attested seat: removes the record of a seat that is gone",
+  TDX_BUFFER_WRITE: "attested seat: uploads a part of an Intel document too large for one transaction",
+  TDX_BUFFER_POST: "attested seat: checks an uploaded document's signature, a part in each transaction",
+  TDX_BUFFER_CLOSE: "attested seat: discards an uploaded document",
 };
 
 function draw(s: Stats) {
@@ -105,16 +110,16 @@ function draw(s: Stats) {
   $("n-seats").textContent = fmt(num(sum.seats));
   $("n-tx").textContent = fmt(num(sum.transactions));
   // Of the settled requests: one still open has not ended either way.
-  const count = (o: string) => num(s.outcomes.find((r) => r.outcome === o)?.requests);
-  const released = count("released: the seat released the key");
-  const settled = num(sum.requests) - count("not settled yet");
-  $("n-released").textContent = `${fmt((released * 100) / Math.max(1, settled))}%`;
+  $("n-released").textContent = `${fmt((num(sum.released) * 100) / Math.max(1, num(sum.settled)))}%`;
 
-  bars($("outcomes"), s.outcomes.map((o) => ({ label: String(o.outcome), value: num(o.requests), text: fmt(num(o.requests)), tone: OUTCOME_TONE[String(o.outcome)] })));
+  bars($("outcomes"), s.outcomes.map((o) => {
+    const [label, note] = String(o.outcome).split(": ");
+    return { label, note, value: num(o.requests), text: fmt(num(o.requests)), tone: ending(String(o.outcome)).tone };
+  }));
 
   $("requests").replaceChildren(
     ...s.requests.map((r) => {
-      const tone = OUTCOME_TONE[String(r.outcome)];
+      const { label, tone } = ending(String(r.outcome));
       const created = r.created == null ? "?" : new Date(num(r.created) * 1000).toISOString().slice(5, 16).replace("T", " ");
       const fee = r.seat_fee == null ? "—" : fmt(num(r.seat_fee) / 10 ** num(r.decimals ?? 6), 2);
       return el(
@@ -123,7 +128,7 @@ function draw(s: Stats) {
         el("td", { class: "mono" }, created),
         el("td", {}, addr(r.request)),
         r.url == null ? el("td", { class: "muted" }, "older layout") : el("td", { class: "url", title: String(r.url) }, String(r.url).replace(/^https:\/\//, "")),
-        el("td", {}, el("span", { class: `badge ${tone ? `o-${tone}` : "muted"}`, title: String(r.outcome) }, OUTCOME_SHORT[String(r.outcome)] ?? String(r.outcome))),
+        el("td", {}, el("span", { class: `badge ${tone ? `o-${tone}` : "muted"}`, title: String(r.outcome) }, label), ...(r.reason ? [el("small", { class: "reason" }, String(r.reason))] : [])),
         el("td", { class: "num value" }, fee),
         el("td", { class: "txs" }, txLink(r.create_signature, "created"), " ", txLink(r.settle_signature, "settled")),
       );
@@ -209,7 +214,7 @@ function draw(s: Stats) {
     ),
   );
 
-  bars($("steps"), s.steps.map((r) => ({ label: String(r.step), value: num(r.compute_units), text: `${fmt(num(r.compute_units))} CU` })));
+  bars($("steps"), s.steps.map((r) => ({ label: String(r.step), value: num(r.compute_units), text: `${fmt(num(r.compute_units))} CU`, note: STEP_NOTE[String(r.step)] })));
 
   $("fees").replaceChildren(
     ...s.fees.map((r) =>
