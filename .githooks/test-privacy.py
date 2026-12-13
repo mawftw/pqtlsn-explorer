@@ -118,5 +118,94 @@ with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as clo
         if not ok:
             subprocess.run(["git", "rm", "-q", "--cached", f"{i}.txt"], cwd=clone)
 
+# Comments in an image can hold a place too: a JPEG COM segment, a GIF comment extension. The token, keypair and
+# addresses here are made up.
+where = f"{lat},{lon}".encode()
+cases["jpeg comment"] = jpeg((b"\xff\xe0", b"JFIF\0"), (b"\xff\xfe", where))
+if not p.image_metadata(cases["jpeg comment"]) or p.image_metadata(p.strip(cases["jpeg comment"])):
+    failures.append("image jpeg comment: not found, or still there after strip")
+gif = lambda *ext: (b"GIF89a\1\0\1\0\x80\0\0" + bytes(6) + b"".join(ext)
+                    + b"\x2c" + bytes(8) + b"\0\2\3\x21\xfe\1\0\x3b")  # the picture's own bytes hold 21 fe
+if not p.image_metadata(gif(b"\x21\xfe" + bytes([len(where)]) + where + b"\0")):
+    failures.append("image gif comment: metadata not found")
+if p.image_metadata(gif()):
+    failures.append("a clean GIF was flagged")
+
+import random
+rng = random.Random(7)
+keypair = "[\n" + ",\n".join(f"  {rng.randrange(256)}" for _ in range(64)) + "\n]\n"
+token = "ghp_" + "Zq7" * 12
+env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org", GIT_COMMITTER_NAME="t",
+           GIT_COMMITTER_EMAIL="t@example.org", TZ="UTC")
+git = lambda cwd, *a, **k: subprocess.run(["git", *a], cwd=cwd, capture_output=True, **{"env": env, **k})
+
+# pre-commit: what a file holds is found however it is written, and bytecode (it carries the path it was built at) stays out.
+refused = {
+    "a keypair over several lines": ("k.json", keypair.encode()),
+    "a line that starts with ++": ("plus.txt", f"++ server {v4}\n".encode()),
+    "an address on a line that is not UTF-8": ("latin.txt", b"caf\xe9 " + v4.encode() + b"\n"),
+    "a token on a line that is not UTF-8": ("latin2.txt", b"caf\xe9 " + token.encode() + b"\n"),
+    "a __pycache__ directory": ("__pycache__/m.cpython-312.pyc", b"\0\1"),
+    "a .pyc file": ("lib/m.pyc", b"\0\1"),
+}
+with tempfile.TemporaryDirectory() as tmp:
+    git(tmp, "init", "-q")
+    git(tmp, "config", "core.hooksPath", str(HERE))
+    for name, (path, data) in refused.items():
+        Path(tmp, path).parent.mkdir(parents=True, exist_ok=True)
+        Path(tmp, path).write_bytes(data)
+        git(tmp, "add", path)
+        if git(tmp, "commit", "-qm", "t").returncode == 0:
+            failures.append(f"pre-commit let in {name}")
+        git(tmp, "rm", "-qf", "--cached", path)
+    Path(tmp, "ok.txt").write_text("[\n  1,\n  2\n]\n+++ b/ok.txt\n")
+    git(tmp, "add", "ok.txt")
+    if git(tmp, "commit", "-qm", "t").returncode != 0:
+        failures.append("pre-commit refused a clean file")
+    # A commit message is scanned without the diff's "+".
+    for name, data in {"keypair": keypair.encode(), "not UTF-8": b"caf\xe9 " + token.encode() + b"\n"}.items():
+        Path(tmp, "msg").write_bytes(data)
+        if subprocess.run([HERE / "scan-secrets.sh", "msg"], cwd=tmp, capture_output=True).returncode != 1:
+            failures.append(f"scan-secrets.sh let in a {name} text")
+
+# pre-push: `git am` and a cherry-pick never run pre-commit, so a push scans every commit it sends that no remote branch
+# has: its added lines, images and message. Commits already on the remote (some older ones are dated outside UTC) pass.
+with tempfile.TemporaryDirectory() as tmp:
+    remote, work, other = (Path(tmp, n) for n in ("remote.git", "work", "other"))
+    git(tmp, "init", "-q", "--bare", remote)
+    for r in (work, other):
+        git(tmp, "init", "-q", "-b", "main", r)
+    nohooks = ("-c", "core.hooksPath=/dev/null")
+    Path(work, "old.txt").write_text(f"old {v4}\n")
+    git(work, "add", "old.txt")
+    git(work, *nohooks, "commit", "-qm", "old", env=dict(env, GIT_AUTHOR_DATE="2026-01-01T00:00:00+0300"))
+    git(work, "remote", "add", "origin", str(remote))
+    git(work, *nohooks, "push", "-q", "origin", "main")
+    git(work, "config", "core.hooksPath", str(HERE))
+    git(work, "checkout", "-qb", "feature")
+    Path(work, "new.txt").write_text("nothing here\n")
+    git(work, "add", "new.txt")
+    git(work, "commit", "-qm", "new")
+    r = git(work, "push", "-q", "origin", "feature", text=True)
+    if r.returncode != 0:
+        failures.append(f"pre-push refused a new branch over commits already on the remote: {r.stderr.strip()}")
+    sent = {
+        "an address in a line": ("x.txt", f"server {v4}\n".encode(), "x"),
+        "a token in the message": ("y.txt", b"y\n", f"see {token}"),
+        "an image with EXIF": ("z.jpg", cases["jpeg exif"], "z"),
+        "bytecode": ("__pycache__/w.cpython-312.pyc", b"\0\1", "w"),
+    }
+    for name, (path, data, msg) in sent.items():
+        Path(other, path).parent.mkdir(parents=True, exist_ok=True)
+        Path(other, path).write_bytes(data)
+        git(other, "add", path)
+        git(other, *nohooks, "commit", "-qm", msg)
+        patch = git(other, "format-patch", "-1", "--stdout").stdout
+        if git(work, "am", "-q", input=patch).returncode != 0:
+            failures.append(f"git am failed for {name}")
+        elif git(work, "push", "-q", "origin", "feature").returncode == 0:
+            failures.append(f"pre-push let in {name}, committed with git am")
+        git(work, "reset", "-q", "--hard", "origin/feature")
+
 print("\n".join(failures) or "all found")
 sys.exit(1 if failures else 0)

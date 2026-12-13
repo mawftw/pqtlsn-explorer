@@ -5,7 +5,7 @@ Used by scan-secrets.sh (the lines a commit adds), by pre-commit (images a commi
 scripts/security-check.py (what the site publishes). Prints only the kind of finding and its line, never the value.
 
   privacy.py FILE           text: exit 1 and "kind (line N)" for each finding
-  privacy.py --image FILE   an image: exit 1 if it carries EXIF, XMP, GPS or text metadata
+  privacy.py --image FILE   an image: exit 1 if it carries EXIF, XMP, GPS, text or comment metadata
   privacy.py --strip FILE   remove that metadata from a JPEG or PNG in place
 """
 import ipaddress
@@ -78,7 +78,7 @@ def find(text):
 
 
 def image_metadata(data):
-    """Names of metadata blocks in an image that can carry a place or a person: EXIF, XMP, IPTC, text chunks."""
+    """Names of metadata blocks in an image that can carry a place or a person: EXIF, XMP, IPTC, text, comments."""
     found = set()
     if b"Exif\x00\x00" in data[:1 << 20] or data[:4] in (b"II*\x00", b"MM\x00*"):
         found.add("EXIF")
@@ -92,7 +92,36 @@ def image_metadata(data):
         found.add("WebP metadata")
     if data[:2] == b"\xff\xd8" and (b"Photoshop 3.0" in data or b"\xff\xed" in data[:65536]):
         found.add("IPTC")
+    if data[:2] == b"\xff\xd8" and 0xFE in _jpeg_markers(data):
+        found.add("comment")
+    if data[:6] in (b"GIF87a", b"GIF89a") and 0xFE in _gif_extensions(data):
+        found.add("comment")
     return sorted(found)
+
+
+def _jpeg_markers(data):
+    """The markers of a JPEG's segments before the picture itself (0xFE: comment)."""
+    i = 2
+    while i + 4 <= len(data) and data[i] == 0xFF and data[i + 1] != 0xDA:
+        yield data[i + 1]
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+
+
+def _gif_extensions(data):
+    """The labels of a GIF's extension blocks (0xFE: comment)."""
+    table = lambda flags: 3 << ((flags & 7) + 1) if flags & 0x80 else 0
+    i = 13 + table(data[10]) if len(data) > 10 else len(data)
+    while i < len(data):
+        if data[i] == 0x21 and i + 1 < len(data):  # an extension: its label, then data sub-blocks
+            yield data[i + 1]
+            i += 2
+        elif data[i] == 0x2C and i + 9 < len(data):  # an image: its descriptor, colour table, code size, sub-blocks
+            i += 11 + table(data[i + 9])
+        else:
+            return
+        while i < len(data) and data[i]:
+            i += data[i] + 1
+        i += 1
 
 
 def _png_chunks(data):

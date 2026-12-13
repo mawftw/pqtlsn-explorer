@@ -1,3 +1,20 @@
 #!/usr/bin/env bash
 # A rebase, `git am` or a cherry-pick keeps a date the commit hook never saw: push nothing new dated outside UTC.
-"$(dirname "$0")/utc-dates.sh" push "$1"
+# They run no pre-commit either: every commit a push sends that no remote branch has yet is scanned like one, message too.
+hooks=$(dirname "$0"); refs=$(cat); rc=0
+[ -n "$refs" ] || exit 0
+printf '%s\n' "$refs" | "$hooks/utc-dates.sh" push "$1" || exit 1
+empty=$(git hash-object -t tree /dev/null)
+while read -r _ sha _ remote; do
+  [ -z "${sha//0/}" ] && continue  # a branch being deleted
+  not=(--not --remotes); git cat-file -e "$remote^{commit}" 2>/dev/null && not+=("$remote")
+  for c in $(git rev-list "$sha" "${not[@]}"); do
+    parent=$(git rev-parse -q --verify "$c^") || parent=$empty
+    msg=$(mktemp); git log -1 --format=%B "$c" > "$msg"
+    if ! "$hooks/pre-commit" "$parent" "$c" || ! "$hooks/scan-secrets.sh" "$msg"; then
+      echo "in commit $(git rev-parse --short "$c")" >&2; rc=1
+    fi
+    rm -f "$msg"
+  done
+done <<< "$refs"
+exit $rc

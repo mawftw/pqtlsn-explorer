@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Scan only the lines being added in this commit.
+# Scan only the lines being added in this commit; `pre-commit FROM TO` (pre-push) scans those between two commits.
+range=(--cached); blob=:
+[ $# -eq 2 ] && range=("$1" "$2") && blob="$2:"
 tmp=$(mktemp)
-git diff --cached -U0 --no-color | grep '^+' | grep -v '^+++' > "$tmp"
+# Added lines, bytes as they are (a line that is not UTF-8 is still scanned); a file's own "+++ b/path" header is not one.
+git diff "${range[@]}" -U0 --no-color | LC_ALL=C awk '/^diff --git /{h=1} /^@@/{h=0} !h && /^\+/' > "$tmp"
 "$(dirname "$0")/scan-secrets.sh" "$tmp"; rc=$?
 # An image can carry a place in its metadata (EXIF GPS, XMP): it is refused until stripped.
 while IFS= read -r -d '' f; do
   case "$(printf '%s' "$f" | tr 'A-Z' 'a-z')" in
     *.jpg|*.jpeg|*.png|*.webp|*.tif|*.tiff|*.heic|*.heif|*.gif)
-      git show ":$f" > "$tmp.img"
+      git show "$blob$f" > "$tmp.img"
       if ! python3 -I "$(dirname "$0")/privacy.py" --image "$tmp.img" > /dev/null; then
         echo "BLOCKED: $f carries image metadata (it can hold a place): .githooks/privacy.py --strip $f" >&2; rc=1
       fi
       rm -f "$tmp.img";;
+    __pycache__/*|*/__pycache__/*|*.pyc)
+      echo "BLOCKED: $f is Python bytecode (it holds the path it was compiled at)" >&2; rc=1;;
   esac
-done < <(git diff --cached --name-only -z --diff-filter=AM)
+done < <(git diff "${range[@]}" --name-only -z --diff-filter=AM)
 rm -f "$tmp"; exit $rc
