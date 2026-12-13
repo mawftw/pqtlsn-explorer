@@ -36,7 +36,8 @@ jobs:
   apis:
     if: github.event.schedule == '7 5 * * 1' || inputs.apis
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 29 APIs at their own limits (60 s of probes, 90 s of notarization, 2 s apart) take at most 74 minutes.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,15 +54,16 @@ jobs:
           rev=$(grep -om1 'rev = "[0-9a-f]\{40\}"' Cargo.toml | cut -d'"' -f2)
           cargo install -q --locked --git https://github.com/emberian/pqtlsn --rev "$rev" --root "$RUNNER_TEMP/upstream" pqtlsn-cli
       - name: Measure
-        # Ten connections to each server: nine short probes and one notarized request.
+        # Up to ten connections to each server: nine short probes, then one notarized request if a probe completed.
         working-directory: apis
-        timeout-minutes: 40
+        timeout-minutes: 90
         run: cargo run -q --locked --release -- measure "$RUNNER_TEMP/upstream/bin/pqtlsn" > "$RUNNER_TEMP/run.json"
       - name: Add the run to the published history
         working-directory: apis
         run: |
           # A history that is there but cannot be read stops the run: a new one must never replace it.
-          code=$(curl -sS --retry 3 -o "$RUNNER_TEMP/published.json" -w '%{http_code}' "$SITE/apis.json" || true)
+          code=$(curl -sS --retry 3 --max-filesize 8388608 -o "$RUNNER_TEMP/published.json" -w '%{http_code}' "$SITE/apis.json") ||
+            { echo "::error::$SITE/apis.json could not be read whole"; exit 1; }
           case "$code" in
             200) published="$RUNNER_TEMP/published.json" ;;
             404) published=none ;;
@@ -163,15 +165,18 @@ jobs:
         with:
           name: apis
           path: web/public
-      - name: Otherwise the published one, as it is
+      - name: Otherwise the published one, checked as the measurement checks it
         if: needs.apis.result != 'success'
         run: |
-          code=$(curl -sS --retry 3 -o web/public/apis.json -w '%{http_code}' "$SITE/apis.json" || true)
+          # Like the index: what is published but cannot be read, or does not pass, stops the run rather than vanish.
+          code=$(curl -sS --retry 3 --max-filesize 8388608 -o published-apis.json -w '%{http_code}' "$SITE/apis.json") ||
+            { echo "::error::$SITE/apis.json could not be read whole"; exit 1; }
           case "$code" in
-            200) jq -e '.runs | type == "array"' web/public/apis.json > /dev/null ;;
-            404) rm -f web/public/apis.json; echo "no API table published yet" ;;
-            *) echo "::error::$SITE/apis.json answered '$code'; not publishing without it"; exit 1 ;;
+            200) cargo run -q --release -p pqtlsn-explorer-indexer --bin apis_history -- published-apis.json > web/public/apis.json ;;
+            404) echo "no API table published yet" ;;
+            *) echo "::error::$SITE/apis.json answered '$code'"; exit 1 ;;
           esac
+          rm published-apis.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -202,6 +207,8 @@ jobs:
 
   deploy:
     needs: build
+    # The build runs after a skipped measurement, and so must this: by default a skipped job anywhere before it skips it.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

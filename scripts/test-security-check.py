@@ -39,10 +39,13 @@ expect("a job's name", [], c.workflow_faults, "permissions: {contents: read}\non
 LOG = f"aaa {c.UTC_SINCE} +0000 +0000\nbbb {c.UTC_SINCE - 1} -0700 -0700\n"
 expect("commit dates", [], c.date_faults, LOG, [("aaa 1797128822 +0000 +0000", "aaa 1797128822 -0700 +0000"), ("aaa 1797128822 +0000 +0000", "aaa 1797128822 +0000 +0300"), ("+0000 +0000\n", "+0000\n")])
 
-APIS = '{"runs": [{"where": "GitHub runner", "started": 1797128822, "upstream": "1b44a7f", "apis": [{"url": "https://a.example/v1.2.3.4x", "bytes": 1353}]}]}'
+APIS = '{"runs": [{"where": "GitHub runner", "started": 1797128822, "upstream": "1b44a7f", "apis": [{"url": "https://a.example/v1.2.3.4x/19.3.1", "bytes": 1353, "name": "2026-12-13"}]}]}'
 expect("API table", [], lambda t: c.apis_faults(t, 1797128822 + 86400), APIS, [
-    ("GitHub runner", "a laptop"), ("1797128822", "1796000000"), ('"bytes"', '"seen_from": "198.51.100.7", "bytes"'), ('"bytes"', '"seen_from": "2001:db8:0:0:0:0:0:1", "bytes"'), ('"runs": [{', '"runs": [{"where": "x"}, {'),
+    ("GitHub runner", "a laptop"), ("1797128822", "1796000000"), ("1797128822", "1799000000"), ('"bytes"', '"seen_from": "198.51.100.7", "bytes"'), ('"bytes"', '"seen_from": "2001:db8::1", "bytes"'),
+    ('"bytes"', '"seen_from": "[2001:db8::1]", "bytes"'), ('"bytes"', '"seen_from": "a 192.0.2.1:443", "bytes"'), ('"runs": [{', '"runs": [{"where": "x"}, {'), ('"apis": [{"url": "https://a.example/v1.2.3.4x/19.3.1", "bytes": 1353, "name": "2026-12-13"}]', '"apis": []'),
 ])
+LOCK2 = 'name = "rsa"\nversion = "0.9.10"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+expect("lock reading", ([("x/Cargo.lock", "crates.io", "rsa", "0.9.10")], {"registry+https://github.com/rust-lang/crates.io-index"}), lambda t: c.lock_queries("x/Cargo.lock", t), f"[[package]]\n{LOCK2}", [("0.9.10", "0.9.11"), ("registry+", "git+")])
 
 MANIFEST = 'pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "aaa" }\n'
 LOCK = 'name = "pqtlsn-sol-wire"\nversion = "0.1.0"\nsource = "git+https://github.com/emberian/pqtlsn?rev=aaa#aaa"\n'

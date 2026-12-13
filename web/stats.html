@@ -164,20 +164,24 @@
 
       <h2 id="apis">Which public APIs work with pqtlsn</h2>
       <p class="note">
-        Measured once a week from a <b>GitHub runner</b>, never from a machine of ours, with upstream's <code>pqtlsn</code> at the
-        commit our decoder is built from (<span id="apis-meta">…</span>). Each measurement makes <b>ten connections to the site</b>:
-        first <b>nine short probes</b>, one for each pair of post-quantum group and cipher suite, each a plain request for the site's
-        front page (<code>GET /</code>); then <b>one notarized request</b> for the address in the table. The notary runs in the same
-        process as the prover, so a row shows that a server works with pqtlsn, not independent evidence of what it said.
-        <b>Works</b>: the receipt verifies, the server's certificate chain is valid, the answer is HTTP 200 within the response limit
-        of the chain, and upstream's extractor finds a value of the type asked for. Every result is shown, the failures too. Nothing
-        a server said is published, only numbers and our own words. Each API needs no key, and was chosen after reading what its
-        owner allows for automated use: the last column links that page. <b>Seconds</b>: the notarization alone, preprocessing
-        included. <b>Bytes</b>: the response records, as the chain would hold them.
+        Measured once a week from a <b>GitHub runner</b>, never from a machine of ours, with upstream's <code>pqtlsn</code> command
+        line client at the commit our decoder is built from (<span id="apis-meta">…</span>). Each measurement makes <b>up to ten
+        connections to the site</b>: first <b>nine short probes</b>, one for each pair of post-quantum group and cipher suite (a probe
+        whose handshake completes then asks for the site's front page, <code>GET /</code>); then, if a probe completed with a suite
+        the chain reads, <b>one notarized request</b> for the address in the table. The notary runs in the same process as the
+        prover, so a row shows that a server works with pqtlsn, not independent evidence of what it said. It tests upstream's client
+        and extractor, not a request through the chain: the chain's own client may pick another group or suite, and the program
+        checks more of the TLS records. <b>Works</b>: the receipt verifies, the server's certificate chain is valid, the answer is
+        HTTP/1.1 200 within what the chain takes, and upstream's extractor finds a value of the type asked for. <b>No probe
+        completed</b>: the server offers none of the three groups, or did not answer, or refused the front page. Every result is
+        shown, the failures too. Nothing a server said is published, only numbers and our own words. Each API needs no key, and was
+        chosen after reading what its owner allows for automated use: the last column links that page. <b>Seconds</b>: the whole
+        notarizing command (preprocessing, the session, its own check of the receipt), without the probes. <b>Bytes</b>: the response
+        records, as the chain would hold them. <b>Run before</b>: that API's result in the previous run, usually a week earlier.
       </p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>API</th><th>Value asked for</th><th>Result</th><th>Post-quantum groups</th><th>Session (suite, group)</th><th class="num">Seconds</th><th class="num">Bytes</th><th>Week before</th><th>Terms</th></tr></thead>
+          <thead><tr><th>API</th><th>Value asked for</th><th>Result</th><th>Groups that completed a probe</th><th>Session (suite, group)</th><th class="num">Seconds</th><th class="num">Bytes</th><th>Run before</th><th>Terms</th></tr></thead>
           <tbody id="apis-rows"></tbody>
         </table>
       </div>

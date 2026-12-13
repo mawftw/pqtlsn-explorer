@@ -273,7 +273,7 @@ function draw(s: Stats) {
   bars($("per-day"), s.per_day.map((r) => ({ label: String(r.day), value: num(r.requests), text: fmt(num(r.requests)) })));
 }
 
-/** The API table: the newest weekly run of apis.json, each row beside its result a week before. */
+/** The API table: the newest run of apis.json, each row beside its result in the run before. */
 function drawApis(h: { runs: { upstream: string; started: number; apis: Row[] }[] }) {
   const runs = h.runs ?? [];
   const last = runs[runs.length - 1];
@@ -302,7 +302,7 @@ function drawApis(h: { runs: { upstream: string; started: number; apis: Row[] }[
         el("td", { class: "num" }, r.seconds == null ? muted("—") : fmt(num(r.seconds), 1)),
         el("td", { class: "num" }, r.bytes == null ? muted("—") : fmt(num(r.bytes))),
         el("td", {}, was === undefined ? muted("—") : was === result ? muted("same") : was),
-        el("td", {}, el("a", { href: String(r.terms), rel: "noopener noreferrer" }, "terms")),
+        el("td", {}, String(r.terms).startsWith("https://") ? el("a", { href: String(r.terms), rel: "noopener noreferrer" }, "terms") : muted("—")),
       );
     }),
   );

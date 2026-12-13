@@ -10,6 +10,9 @@
 //! is in the results: only numbers and words of ours, which `history` checks again before anything is published. Measuring
 //! runs on GitHub Actions only, so that a measurement says nothing about where its maintainer is.
 
+mod history;
+
+use history::*;
 use pqtlsn_mpc::receipt::Receipt;
 use pqtlsn_sol_extract::{Extractor, Query, Seg, TYPE_BOOL, TYPE_NUMBER, TYPE_STRING};
 use pqtlsn_sol_wire::account::request as rq;
@@ -27,17 +30,12 @@ const RECEIPT_LIMIT: u64 = 4 << 20;
 const PAUSE: Duration = Duration::from_secs(2);
 
 /// What upstream calls the groups and the suites the program can read, and its names for them on the command line.
-const GROUPS: [(&str, &str); 3] = [("MLKEM1024", "pure"), ("X25519MLKEM768", "hybrid"), ("MLKEM768", "mlkem768")];
-const SUITES: [(&str, &str); 2] = [("TLS_CHACHA20_POLY1305_SHA256", "chacha20"), ("TLS_AES_128_GCM_SHA256", "aes128")];
-
-/// The only place a published measurement is made from.
-const WHERE: &str = "GitHub runner";
-/// Runs kept: two years of weekly ones.
-const KEEP: usize = 104;
+const GROUPS: [(&str, &str); 3] = [(GROUP_NAMES[0], "pure"), (GROUP_NAMES[1], "hybrid"), (GROUP_NAMES[2], "mlkem768")];
+const SUITES: [(&str, &str); 2] = [(SUITE_NAMES[0], "chacha20"), (SUITE_NAMES[1], "aes128")];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let read = |p: &str| (p != "none").then(|| std::fs::read_to_string(p).unwrap_or_else(|e| fail(&format!("{p}: {e}"))));
+    let read = |p: &str| (p != "none").then(|| read_bounded(p).unwrap_or_else(|| fail("a file that cannot be read, or too large")));
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["measure", pqtlsn] => {
             if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
@@ -45,12 +43,20 @@ fn main() {
             }
             println!("{}", measure_all(pqtlsn));
         }
-        ["history", published, run] => match history(read(published).as_deref(), read(run).as_deref()) {
+        ["history", published, run] => match history(read(published).as_deref(), read(run).as_deref(), now()) {
             Ok(h) => println!("{h}"),
             Err(e) => fail(&e),
         },
         _ => fail("usage: pqtlsn-explorer-apis measure <pqtlsn> | history <published apis.json | none> <run.json | none>"),
     }
+}
+
+/// A file of at most `MAX_BYTES`.
+fn read_bounded(p: &str) -> Option<String> {
+    use std::io::Read;
+    let mut s = String::new();
+    std::fs::File::open(p).ok()?.take(MAX_BYTES + 1).read_to_string(&mut s).ok()?;
+    (s.len() as u64 <= MAX_BYTES).then_some(s)
 }
 
 fn fail(e: &str) -> ! {
@@ -68,8 +74,10 @@ fn measure_all(pqtlsn: &str) -> Value {
     let mut rows = Vec::new();
     for api in &apis {
         let mut row = measure(pqtlsn, api);
-        for k in ["name", "topic", "url", "pointer", "type", "terms"] {
-            row[k] = api[k].clone();
+        for k in ["name", "topic", "url", "pointer", "type", "content_type", "terms"] {
+            if !api[k].is_null() {
+                row[k] = api[k].clone();
+            }
         }
         eprintln!("{}", row);
         rows.push(row);
@@ -78,106 +86,23 @@ fn measure_all(pqtlsn: &str) -> Value {
     json!({ "where": WHERE, "upstream": env!("PQTLSN_REV"), "started": started, "apis": rows })
 }
 
-/// The published history with a new run at its end, every run checked as hostile input: what is published holds only the
-/// fields, numbers and words this program writes.
-fn history(published: Option<&str>, run: Option<&str>) -> Result<Value, String> {
-    let mut runs = match published {
-        Some(t) => serde_json::from_str::<Value>(t).map_err(|e| format!("the published history: {e}"))?["runs"].as_array().ok_or("the published history has no runs")?.clone(),
-        None => Vec::new(),
-    };
-    if let Some(t) = run {
-        runs.push(serde_json::from_str(t).map_err(|e| format!("the run: {e}"))?);
-    }
-    for (i, r) in runs.iter().enumerate() {
-        check_run(r).map_err(|e| format!("run {i}: {e}"))?;
-    }
-    let from = runs.len().saturating_sub(KEEP);
-    Ok(json!({ "runs": runs[from..] }))
-}
-
-const RESULTS: [&str; 9] = [
-    "works",
-    "the server did not answer in time",
-    "no post-quantum group",
-    "no cipher suite the program reads",
-    "the notarization did not finish in time",
-    "the notarization failed",
-    "the answer is larger than the program takes",
-    "the receipt does not verify",
-    "the answer is not HTTP/1.1",
-];
-
-fn check_run(r: &Value) -> Result<(), String> {
-    let o = r.as_object().ok_or("not an object")?;
-    if o.len() != 4 || r["where"] != WHERE {
-        return Err("not a run of ours".into());
-    }
-    let rev = r["upstream"].as_str().unwrap_or_default();
-    if rev.len() != 40 || !rev.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return Err("no upstream commit".into());
-    }
-    r["started"].as_u64().ok_or("no start")?;
-    let rows = r["apis"].as_array().filter(|a| a.len() <= 200).ok_or("no list of APIs")?;
-    for row in rows {
-        check_row(row).map_err(|e| format!("{}: {e}", row["name"].as_str().unwrap_or("an API")))?;
-    }
-    Ok(())
-}
-
-fn check_row(r: &Value) -> Result<(), String> {
-    let o = r.as_object().ok_or("not an object")?;
-    let text = |k: &str, max: usize| r[k].as_str().filter(|s| !s.is_empty() && s.len() <= max && s.bytes().all(|b| (b' '..=b'~').contains(&b) && !b"<>\"".contains(&b)));
-    for (k, max) in [("name", 80), ("topic", 80), ("pointer", 200)] {
-        text(k, max).ok_or(format!("bad {k}"))?;
-    }
-    for (k, max) in [("url", rq::MAX_URL), ("terms", 300)] {
-        text(k, max).filter(|s| s.starts_with("https://")).ok_or(format!("bad {k}"))?;
-    }
-    for k in o.keys() {
-        let ok = match k.as_str() {
-            "name" | "topic" | "pointer" | "url" | "terms" => true,
-            "type" => ["number", "string", "bool"].iter().any(|t| r[k] == *t),
-            "at" | "bytes" | "records" => r[k].as_u64().is_some(),
-            "status" => r[k].as_u64().is_some_and(|s| (100..1000).contains(&s)),
-            "seconds" => r[k].as_f64().is_some_and(|s| (0.0..10_000.0).contains(&s)),
-            "verified" => r[k].is_boolean(),
-            "group" => GROUPS.iter().any(|g| r[k] == g.0),
-            "suite" => SUITES.iter().any(|s| r[k] == s.0),
-            "groups" => r[k].as_array().is_some_and(|a| a.len() <= 3 && a.iter().all(|x| GROUPS.iter().any(|g| *x == g.0))),
-            "result" => result_is_ours(r[k].as_str().unwrap_or_default()),
-            _ => false,
-        };
-        if !ok {
-            return Err(format!("bad {k}"));
-        }
-    }
-    for k in ["at", "type", "result"] {
-        o.get(k).ok_or(format!("no {k}"))?;
-    }
-    Ok(())
-}
-
-fn result_is_ours(s: &str) -> bool {
-    let word = |w: &str| (1..=40).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_alphanumeric());
-    RESULTS.contains(&s)
-        || s.strip_prefix("the server answered ").is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()))
-        || s.strip_prefix("the extractor refuses the answer: ").is_some_and(word)
-}
-
 fn measure(pqtlsn: &str, api: &Value) -> Value {
     let url = api["url"].as_str().unwrap_or_default();
     let at = now();
     let probed = run(Command::new(pqtlsn).args(["--json", "probe", host(url)]), PROBE_LIMIT);
     let found = match &probed {
         Ok((out, _)) => handshakes(out),
-        Err(_) => return json!({ "at": at, "result": "the server did not answer in time" }),
+        Err(Failed::Late) => return json!({ "at": at, "result": PROBE_LATE }),
+        Err(Failed::Ended) => return json!({ "at": at, "result": PROBE_FAILED }),
     };
     let groups: Vec<&str> = GROUPS.iter().map(|g| g.0).filter(|g| found.iter().any(|f| f.0 == *g)).collect();
     let mut row = json!({ "at": at, "groups": groups });
-    // The order upstream's client prefers.
+    // The order upstream's command line client prefers.
     let pick = GROUPS.iter().flat_map(|g| SUITES.iter().map(move |s| (g, s))).find(|(g, s)| found.contains(&(g.0, s.0)));
     let Some((group, suite)) = pick else {
-        row["result"] = if groups.is_empty() { "no post-quantum group" } else { "no cipher suite the program reads" }.into();
+        // A probe completes when its handshake and its `GET /` both do: a server that offers no post-quantum group, or did not
+        // answer, or refused the front page, completes none.
+        row["result"] = if groups.is_empty() { NO_PROBE } else { NO_SUITE }.into();
         return row;
     };
     (row["group"], row["suite"]) = (group.0.into(), suite.0.into());
@@ -187,16 +112,19 @@ fn measure(pqtlsn: &str, api: &Value) -> Value {
     let done = run(Command::new(pqtlsn).args(["notarize", url, "--disclose", "--group", group.1, "--suite", suite.1, "-o"]).arg(&receipt), NOTARIZE_LIMIT);
     let Ok((_, took)) = done else {
         row["result"] = match done {
-            Err(Failed::Late) => "the notarization did not finish in time",
-            _ => "the notarization failed",
+            Err(Failed::Late) => NOTARIZE_LATE,
+            _ => NOTARIZE_FAILED,
         }
         .into();
         return row;
     };
     row["seconds"] = ((took.as_secs_f64() * 10.0).round() / 10.0).into();
-    let size = std::fs::metadata(&receipt).map_or(u64::MAX, |m| m.len());
+    let Ok(size) = std::fs::metadata(&receipt).map(|m| m.len()) else {
+        row["result"] = NOTARIZE_FAILED.into();
+        return row;
+    };
     if size > RECEIPT_LIMIT {
-        row["result"] = "the answer is larger than the program takes".into();
+        row["result"] = TOO_LARGE.into();
         return row;
     }
     let read = std::fs::read(&receipt).map_err(|e| e.to_string()).and_then(|b| read_receipt(&b, host(url)));
@@ -204,7 +132,7 @@ fn measure(pqtlsn: &str, api: &Value) -> Value {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{:?}", short(&e));
-            row["result"] = "the receipt does not verify".into();
+            row["result"] = NOT_VERIFIED.into();
             return row;
         }
     };
@@ -241,12 +169,24 @@ fn run(c: &mut Command, limit: Duration) -> Result<(Vec<u8>, Duration), Failed> 
     };
     let took = start.elapsed();
     match status {
-        Some(s) if s.success() => std::fs::read(&out).map(|o| (o, took)).map_err(|_| Failed::Ended),
+        // Upstream's JSON for a probe is a few kilobytes: more is not one.
+        Some(s) if s.success() => std::fs::metadata(&out).ok().filter(|m| m.len() <= 1 << 20).and_then(|_| std::fs::read(&out).ok()).map(|o| (o, took)).ok_or(Failed::Ended),
         s => {
-            eprintln!("{:?}", short(&String::from_utf8_lossy(&std::fs::read(&err).unwrap_or_default())));
+            eprintln!("{:?}", short(&String::from_utf8_lossy(&tail(&err))));
             Err(if s.is_none() { Failed::Late } else { Failed::Ended })
         }
     }
+}
+
+/// The last 4 KiB of a file, read without reading the rest.
+fn tail(p: &std::path::Path) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut b = Vec::new();
+    if let Ok(mut f) = std::fs::File::open(p) {
+        f.seek(SeekFrom::End(-4096)).or_else(|_| f.seek(SeekFrom::Start(0))).ok();
+        f.take(4096).read_to_end(&mut b).ok();
+    }
+    b
 }
 
 /// The end of a message, where the reason is.
@@ -284,25 +224,28 @@ fn read_receipt(bytes: &[u8], host: &str) -> Result<(Vec<u8>, Vec<usize>), Strin
 /// whether the extractor finds the value.
 fn judge(response: &[u8], lens: &[usize], question: &Query) -> Vec<(&'static str, Value)> {
     let status = status(response);
-    let fits = pqtlsn_wire::records::over_limit(lens.iter().copied(), rq::LARGEST_RECORDS.into(), rq::MAX_BUFFER) == pqtlsn_wire::records::Over::Within;
+    // The chain takes a stream that crosses the limit at its last record (`Over::Crossed`), and none with records after that.
+    let fits = pqtlsn_wire::records::over_limit(lens.iter().copied(), rq::LARGEST_RECORDS.into(), rq::MAX_BUFFER) != pqtlsn_wire::records::Over::Past;
     let mut x = Extractor::init(question).expect("apis.json is tested");
     let value = x.feed(question, response).and_then(|()| x.finish(question)).map(|_| ());
     let result = match (status, fits, value) {
-        (None, ..) => "the answer is not HTTP/1.1".to_string(),
-        (Some(s), ..) if s != 200 => format!("the server answered {s}"),
-        (_, false, _) => "the answer is larger than the program takes".into(),
+        (None, ..) => NOT_HTTP.to_string(),
+        (Some(s), ..) if s != 200 => format!("{ANSWERED}{s}"),
+        (_, false, _) => TOO_LARGE.into(),
         // The extractor's own name for it: one of a fixed list.
-        (_, _, Err(e)) => format!("the extractor refuses the answer: {e:?}"),
-        (_, _, Ok(())) => "works".into(),
+        (_, _, Err(e)) => format!("{REFUSED}{e:?}"),
+        (_, _, Ok(())) => WORKS.into(),
     };
-    vec![("status", status.into()), ("bytes", lens.iter().sum::<usize>().into()), ("records", lens.len().into()), ("result", result.into())]
+    let mut out = vec![("bytes", lens.iter().sum::<usize>().into()), ("records", lens.len().into()), ("result", result.into())];
+    out.extend(status.map(|s| ("status", s.into())));
+    out
 }
 
 /// The final status, after any interim ones (RFC 9110 section 15.2).
 fn status(mut response: &[u8]) -> Option<u16> {
     loop {
         let s = std::str::from_utf8(response.strip_prefix(b"HTTP/1.1 ")?.get(..3)?).ok()?;
-        let s: u16 = s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok())??;
+        let s: u16 = s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok())?.filter(|s| (100..600).contains(s))?;
         if !pqtlsn_sol_extract::interim(s) {
             return Some(s);
         }
@@ -375,8 +318,12 @@ mod tests {
         let interim = [b"HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n".as_slice(), &good].concat();
         assert_eq!(result(&interim, &[300]), "works");
         assert_eq!(result(&answer("401 Unauthorized", r#"{"data":[{"price":1.5}]}"#), &[300]), "the server answered 401");
-        assert_eq!(result(&good, &[rq::MAX_BUFFER as usize + 1]), "the answer is larger than the program takes");
-        assert_eq!(result(&good, &[10; rq::LARGEST_RECORDS as usize + 1]), "the answer is larger than the program takes");
+        // The chain takes a stream that crosses its limit at the last record, and none with a record after that one.
+        assert_eq!(result(&good, &[rq::MAX_BUFFER as usize + 1]), "works");
+        assert_eq!(result(&good, &[rq::MAX_BUFFER as usize + 1, 10]), "the answer is larger than the program takes");
+        assert_eq!(result(&good, &[10; rq::LARGEST_RECORDS as usize + 1]), "works");
+        assert_eq!(result(&good, &[10; rq::LARGEST_RECORDS as usize + 2]), "the answer is larger than the program takes");
+        assert_eq!(result(b"HTTP/1.0 200 OK\r\n\r\n", &[300]), "the answer is not HTTP/1.1");
         assert_eq!(result(&answer("200 OK", r#"{"data":[{"price":"1.5"}]}"#), &[300]), "the extractor refuses the answer: TargetTypeMismatch");
         assert!(result(&good[..good.len() - 3], &[300]).starts_with("the extractor refuses the answer: "));
     }
@@ -406,54 +353,36 @@ mod tests {
         assert_eq!(handshakes(odd.to_string().as_bytes()), [("MLKEM768", "TLS_AES_128_GCM_SHA256")]);
     }
 
-    fn run_of(rows: Value) -> String {
-        json!({ "where": WHERE, "upstream": "1b44a7ff3c42ac4e00513f4c38f279bebea36476", "started": 1797128822, "apis": rows }).to_string()
-    }
-
-    fn row() -> Value {
-        json!({ "at": 1797128830, "name": "Frankfurter", "topic": "exchange rates", "url": "https://api.frankfurter.dev/v1/latest", "pointer": "/rates/USD",
-            "type": "number", "terms": "https://frankfurter.dev/", "groups": ["X25519MLKEM768"], "group": "X25519MLKEM768", "suite": "TLS_CHACHA20_POLY1305_SHA256",
-            "seconds": 4.6, "verified": true, "status": 200, "bytes": 1353, "records": 3, "result": "works" })
-    }
-
+    /// Every row the measurement can write passes the check that comes before publishing: whatever a server answers.
     #[test]
-    fn the_history_keeps_runs_of_ours_and_nothing_else() {
-        let one = history(None, Some(&run_of(json!([row()])))).unwrap();
-        let mut down = row();
-        down["result"] = "the server answered 503".into();
-        let two = history(Some(&one.to_string()), Some(&run_of(json!([row(), down])))).unwrap();
-        assert_eq!(two["runs"].as_array().unwrap().len(), 2);
-        assert_eq!(history(Some(&two.to_string()), None).unwrap(), two);
-        assert_eq!(history(None, None).unwrap(), json!({ "runs": [] }));
-        let mut full = two.clone();
-        full["runs"] = json!(vec![two["runs"][0].clone(); KEEP]);
-        assert_eq!(history(Some(&full.to_string()), Some(&run_of(json!([])))).unwrap()["runs"].as_array().unwrap().len(), KEEP);
-        // A field, a word or a place that is not ours stops the publishing of all of it.
-        for (k, v) in [
-            ("result", json!("works <script>")), ("result", json!("the server answered 20x")), ("result", json!("the extractor refuses the answer: a b")),
-            ("name", json!("<img src=x>")), ("name", json!("x\u{202e}")), ("url", json!("javascript:alert(1)")), ("terms", json!("http://x")),
-            ("group", json!("X25519")), ("groups", json!(["MLKEM768", "x"])), ("status", json!("200")), ("seconds", json!(-1)), ("ip", json!("192.0.2.1")),
-            ("verified", json!("yes")), ("pointer", json!("")), ("type", json!("object")),
+    fn every_row_the_measurement_writes_can_be_published() {
+        let base = || json!({ "at": 1797128830, "name": "A", "topic": "b", "url": "https://a.example/x", "pointer": "/data/0/price", "type": "number", "terms": "https://a.example/t" });
+        for result in [PROBE_LATE, PROBE_FAILED, NO_PROBE, NO_SUITE, NOTARIZE_LATE, NOTARIZE_FAILED, TOO_LARGE, NOT_VERIFIED] {
+            let mut r = base();
+            r["result"] = result.into();
+            assert!(check_row(&r, now()).is_ok(), "{result}");
+        }
+        let long = "x".repeat(70_000);
+        let q = question(&json!({ "pointer": "/data/0/price", "type": "number" })).unwrap();
+        for response in [
+            answer("200 OK", r#"{"data":[{"price":1.5}]}"#),
+            b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec(),
+            b"HTTP/1.1 042 Odd\r\n\r\n".to_vec(),
+            b"HTTP/1.1 999 Odd\r\n\r\n".to_vec(),
+            b"HTTP/1.1 600 Odd\r\n\r\n".to_vec(),
+            answer("503 Down", ""),
+            answer("200 OK", &long),
+            Vec::new(),
         ] {
-            let mut r = row();
-            r[k] = v.clone();
-            assert!(history(None, Some(&run_of(json!([r])))).is_err(), "{k} {v}");
+            for lens in [vec![300], vec![rq::MAX_BUFFER as usize + 1, 10]] {
+                let mut r = base();
+                for (k, v) in judge(&response, &lens, &q) {
+                    r[k] = v;
+                }
+                (r["verified"], r["seconds"], r["group"], r["suite"]) = (true.into(), 4.5.into(), GROUP_NAMES[1].into(), SUITE_NAMES[0].into());
+                assert!(check_row(&r, now()).is_ok(), "{r}");
+            }
         }
-        let mut r = row();
-        r.as_object_mut().unwrap().remove("result");
-        assert!(history(None, Some(&run_of(json!([r])))).is_err());
-        for bad in [run_of(json!([row()])).replace(WHERE, "a laptop"), run_of(json!([row()])).replace("1b44a7ff", "1B44A7FF"), "[]".into(), "{".into()] {
-            assert!(history(None, Some(&bad)).is_err(), "{bad}");
-        }
-        assert!(history(Some(r#"{"runs": "x"}"#), None).is_err());
-    }
-
-    #[test]
-    fn every_result_the_measurement_writes_passes_the_history_check() {
-        for s in RESULTS {
-            assert!(result_is_ours(s));
-        }
-        assert!(result_is_ours("the server answered 401") && result_is_ours("the extractor refuses the answer: TargetTypeMismatch"));
     }
 
     #[test]

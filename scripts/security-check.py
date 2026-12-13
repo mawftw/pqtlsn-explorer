@@ -12,7 +12,7 @@ It grows with the project: workflows, lock files and published pages are found, 
 `coverage` reports a part of the repository that nobody has thought about here yet. A change that
 adds such a part adds its checks, and its entry in PARTS, in the same commit.
 """
-import base64, hashlib, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import base64, hashlib, ipaddress, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -26,13 +26,20 @@ ROOT = Path(__file__).resolve().parent.parent
 PARTS = {".claude", ".githooks", ".github", "apis", "docs", "indexer", "scripts", "web"}
 # Files that bring in other people's code; only the first two kinds are read by `advisories`.
 LOCKS = ("Cargo.lock", "package-lock.json")
-# Advisories read and judged: each reaches only upstream's notary crates, which the API measurement (apis/) uses to verify
-# public signatures and nothing else. Another version or another advisory is reported again.
+# Advisories read and judged, each for the one lock file where we judged it: in apis/Cargo.lock they reach only upstream's
+# notary crates, which our part of the API measurement uses to verify public signatures and nothing else. The same advisory
+# in another lock, another version or another advisory is reported again.
 KNOWN = {
-    ("rsa", "0.9.10", "RUSTSEC-2023-0071"): "timing of a private-key operation; only public keys are used",
-    ("rsa", "0.9.10", "GHSA-c38w-74pg-36hr"): "the same advisory as RUSTSEC-2023-0071",
-    ("crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
-    ("curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic; at worst a valid Ed25519 signature is refused",
+    ("apis/Cargo.lock", "rsa", "0.9.10", "RUSTSEC-2023-0071"): "timing of a private-key operation; only public keys are used",
+    ("apis/Cargo.lock", "rsa", "0.9.10", "GHSA-c38w-74pg-36hr"): "the same advisory as RUSTSEC-2023-0071",
+    ("apis/Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
+    ("apis/Cargo.lock", "curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic in Ed25519 verification of a server's signature",
+    # Upstream's command line client, as the weekly job builds it: the same crates, used by pqtlsn-tls the same way (sigalgs.rs
+    # verifies a server's RSA, ECDSA and Ed25519 signatures; no private key of these kinds is made).
+    ("upstream 1b44a7f Cargo.lock", "rsa", "0.9.10", "RUSTSEC-2023-0071"): "timing of a private-key operation; only public keys are used",
+    ("upstream 1b44a7f Cargo.lock", "rsa", "0.9.10", "GHSA-c38w-74pg-36hr"): "the same advisory as RUSTSEC-2023-0071",
+    ("upstream 1b44a7f Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
+    ("upstream 1b44a7f Cargo.lock", "curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic in Ed25519 verification of a server's signature",
 }
 OTHER_DEPS = r"(yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|requirements.*\.txt|pyproject\.toml|uv\.lock|go\.mod|Gemfile|Dockerfile.*|(docker-)?compose.*\.ya?ml|\.gitmodules)"
 TRACKED = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
@@ -133,12 +140,30 @@ def index_faults(raw, summary, steps):
 
 
 def apis_faults(raw, now):
-    """What is wrong with the published API table: stale, measured from anywhere but a GitHub runner, or holding an IP."""
+    """What is wrong with the published API table: stale or dated ahead, measured from anywhere but a GitHub runner, without
+    rows, or holding an IP address in any value."""
     runs = json.loads(raw).get("runs") or [{}]
-    faults = ["not measured within eight days"] * (now - runs[-1].get("started", 0) > 8 * 86400)
+    started = runs[-1].get("started", 0)
+    faults = ["not measured within eight days"] * (now - started > 8 * 86400) + ["dated in the future"] * (started > now + 86400)
     faults += ["a run not measured on a GitHub runner"] * any(r.get("where") != "GitHub runner" for r in runs)
-    faults += [f"an IP address: {ip}" for ip in re.findall(r"(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])|\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b", raw, re.I)]
-    return faults
+    faults += ["a run without measurements"] * any(not r.get("apis") for r in runs)
+
+    def values(v):
+        return [x for y in (v.values() if isinstance(v, dict) else v) for x in values(y)] if isinstance(v, (dict, list)) else [str(v)]
+
+    def address(token):
+        t = token.strip("[]")
+        # With a port after it: 192.0.2.1:443, [2001:db8::1]:443.
+        for x in {t, token.rpartition("]")[0].strip("["), t.rpartition(":")[0] if "." in t else t}:
+            try:
+                ipaddress.ip_address(x)
+                return True
+            except ValueError:
+                pass
+        return False
+
+    tokens = {t for s in values(runs) for t in re.findall(r"(?<![\w.:])[0-9A-Fa-f:.\[\]]{7,}(?![\w.:])", s)}
+    return faults + ["an IP address in a value"] * any(address(t) for t in tokens)
 
 
 def wire_commits(manifest, lock):
@@ -279,28 +304,37 @@ def checkout():
     who = {tuple(x.split("\t")) for x in git("log", "--all", "--format=%an%x09%ae%n%cn%x09%ce").splitlines()}
     strange = [x for x in who if x[0] != OWNER or not x[1].endswith(f"+{OWNER}@users.noreply.github.com")]
     check("every commit is under the public name", bool(who) and not strange, f"{len(strange)} other name(s) or address(es)" if strange else "")
-    late = date_faults(git("log", "--all", "--format=%h %ct %ad %cd", "--date=format:%z"))
+    log = git("log", "--all", "--format=%h %ct %ad %cd", "--date=format:%z")
+    late = date_faults(log) if log else ["no commits read"]
     check("every new commit is dated in UTC", not late, late or "")
+
+
+def lock_queries(name, text):
+    """(lock, ecosystem, package, version) of every registry package a Cargo.lock or package-lock.json names, and their sources."""
+    if name.endswith("Cargo.lock"):
+        crates = [dict(re.findall(r'^(name|version|source) = "(.*)"$', b, re.M)) for b in text.split("[[package]]")[1:]]
+        return [(name, "crates.io", p["name"], p["version"]) for p in crates if p.get("source", "").startswith("registry")], {re.split("[?#]", p["source"])[0] for p in crates if "source" in p}
+    npm = {k: v for k, v in json.loads(text)["packages"].items() if k}
+    return [(name, "npm", k.rpartition("node_modules/")[2], v["version"]) for k, v in npm.items()], {"/".join(v.get("resolved", "no source").split("/")[:3]) for v in npm.values()}
 
 
 def advisories():
     q, sources = [], set()
     for f in (f for f in TRACKED if Path(f).name in LOCKS):
-        if f.endswith("Cargo.lock"):
-            crates = [dict(re.findall(r'^(name|version|source) = "(.*)"$', b, re.M)) for b in (ROOT / f).read_text().split("[[package]]")[1:]]
-            q += [("crates.io", p["name"], p["version"]) for p in crates if p.get("source", "").startswith("registry")]
-            sources |= {re.split("[?#]", p["source"])[0] for p in crates if "source" in p}
-        else:
-            npm = {k: v for k, v in json.loads((ROOT / f).read_text())["packages"].items() if k}
-            q += [("npm", k.rpartition("node_modules/")[2], v["version"]) for k, v in npm.items()]
-            sources |= {"/".join(v.get("resolved", "no source").split("/")[:3]) for v in npm.values()}
+        more, src = lock_queries(f, (ROOT / f).read_text())
+        q, sources = q + more, sources | src
     strange = sources - {"registry+https://github.com/rust-lang/crates.io-index", "git+https://github.com/emberian/pqtlsn", "https://registry.npmjs.org"}
     check("dependencies come only from crates.io, npm and upstream", not strange, strange or "")
-    found = json.loads(fetch("https://api.osv.dev/v1/querybatch", {"queries": [{"package": {"ecosystem": e, "name": n}, "version": v} for e, n, v in q]}))["results"]
-    hits = [f"{n} {v} {x['id']}" for (_, n, v), r in zip(q, found) for x in r.get("vulns", []) if (n, v, x["id"]) not in KNOWN]
-    for (n, v, a), why in KNOWN.items():
-        print(f"info  {n} {v} {a}, judged: {why}")
-    check(f"no known advisory in {len(q)} dependencies", len(found) == len(q) and not hits, hits or "")
+    # The weekly measurement also runs upstream's own command line client, built with upstream's lock at the commit we pin.
+    rev = re.search(r'rev = "([0-9a-f]{40})"', (ROOT / "apis/Cargo.toml").read_text())[1]
+    upstream = f"upstream {rev[:7]} Cargo.lock"
+    q += lock_queries(upstream, fetch(f"https://raw.githubusercontent.com/emberian/pqtlsn/{rev}/Cargo.lock"))[0]
+    found = json.loads(fetch("https://api.osv.dev/v1/querybatch", {"queries": [{"package": {"ecosystem": e, "name": n}, "version": v} for _, e, n, v in q]}))["results"]
+    hits = {(f, n, v, x["id"]) for (f, _, n, v), r in zip(q, found) for x in r.get("vulns", [])}
+    for k in sorted(hits & KNOWN.keys()):
+        print(f"info  {' '.join(k)}, judged: {KNOWN[k]}")
+    new = sorted(" ".join(k) for k in hits - KNOWN.keys())
+    check(f"no known advisory in {len(q)} dependencies, upstream's client included", len(found) == len(q) and not new, new or "")
 
 
 def coverage():
