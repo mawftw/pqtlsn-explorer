@@ -11,17 +11,17 @@ The current state, what is next, and what is open. What was done before is in gi
   built from upstream `4b7a520` (upstream's `sol/DEVNET.md` since `1bac697`; the deploy slot on the chain is 532480927).
   The decoder is pinned to that commit. Its DREGG test mint is `3UMgqvv…`. The program before, `aQTLjz5u…`, was closed and
   is not archived.
-- Published 2026-12-13, read at 01:45 UTC (run 49052284082): 201 transactions, 32 requests (25 released, 7 expired uncommitted), 8 seats. Two
-  releases were missing, both on seat `45ZZ5UEY…`; both requests were reopened and another seat answered.
-- Compared with upstream's explorer the same evening: requests `ELdVQyhV…` (reopened), `hMaJVDnZ…` (pool), `Hqk3UQLk…`
-  and `9j1ENHH8…` (expired) have the same seat, fees, outcome and settling transaction in both.
+- Published 2026-12-13 (run 49078394410, chain read at 06:47 UTC): 86 transactions, 9 requests, all fulfilled and settled,
+  3 seats. The figures of the program before went with it: 201 transactions and 32 requests read at 01:45 UTC, two missing
+  releases on seat `45ZZ5UEY…`, and the comparison with upstream's explorer that evening (requests `ELdVQyhV…`,
+  `hMaJVDnZ…`, `Hqk3UQLk…` and `9j1ENHH8…` the same in both).
 - An earlier deployment, `6XuB9…`, stays published as it was, with its index. No more are archived (2026-12-12).
   Plan 4.3 (2026-12-13): the page lists the keys that created seats or requests in both it and the current program,
   with the first transaction in each: two seat owners and one requester so far, the counts checked with `sqlite3` on both
-  indexes apart from our code. The table has not been looked at in a browser yet; the next published run shows it.
+  indexes apart from our code. Published since run 49078394410.
 - Plan: phase 1 is done but for 1.3's seven-day check (to 2026-12-19); Codex reviewed it on 2026-12-12 and what it found
   right is corrected. 4.1 is done (2026-12-13): the index keeps the program's request events, and the page says how each
-  request concluded. On devnet so far 22 fulfilled, 1 unanswered, 1 without an answer, 1 sealed, 7 expired; the same
+  request concluded. On the program before, 22 fulfilled, 1 unanswered, 1 without an answer, 1 sealed, 7 expired; the same
   numbers come from counting the events in the transactions' logs apart from our code. Next is 3.
 - Phase 3 is published (2026-12-13, run 49058192676, measured 02:50 UTC on a GitHub runner): of 29 public APIs, 16 work
   end to end. 9 completed no probe (Eurostat, Statistics Netherlands, NOAA tides, Energinet, Federal Register, openFDA, GLEIF,
@@ -42,7 +42,7 @@ The current state, what is next, and what is open. What was done before is in gi
   Records read a fulfilled request. Decoded through upstream's `pqtlsn-registry-sentry` at `4b7a520`; the names of its
   instructions come from upstream's own doc lines, checked against the program's dispatch by `scripts/gen-layouts.sh`.
   Escrow and feeds are pinned too (slot and SHA-256 on the chain) and listed as not called since deployment. The lockfile
-  is next. Not yet run on GitHub: the first published run shows the section.
+  is next. Published by run 49078394410, and `security-check.py` finds the published index whole and the page's.
 - Phase 5, step 1 is done (2026-12-13): one seat of ours on a local validator, measured alone: `docs/SEAT-REHEARSAL.md`.
   Step 2 (devnet) waits for a server: it is not run from a machine of ours.
 
