@@ -9,7 +9,7 @@ The current state, what is next, and what is open. What was done before is in gi
 
 - The page, https://mawftw.github.io/pqtlsn-explorer/, reads sol-pqtlsn's devnet program `aQTLjz5u…`, built from upstream
   `1b44a7f` (upstream's `sol/DEVNET.md`; the deploy slot on the chain is 532390894). The decoder is pinned to that commit.
-- Published 2026-12-12, read at 23:39 UTC: 201 transactions, 32 requests (25 released, 7 expired uncommitted), 8 seats. Two
+- Published 2026-12-13, read at 00:55 UTC (run 49047742061): 201 transactions, 32 requests (25 released, 7 expired uncommitted), 8 seats. Two
   releases were missing, both on seat `45ZZ5UEY…`; both requests were reopened and another seat answered.
 - Compared with upstream's explorer the same evening: requests `ELdVQyhV…` (reopened), `hMaJVDnZ…` (pool), `Hqk3UQLk…`
   and `9j1ENHH8…` (expired) have the same seat, fees, outcome and settling transaction in both.
