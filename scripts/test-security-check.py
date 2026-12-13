@@ -340,6 +340,7 @@ bin./usr/local/bin/pqtlsn cfd095a755949bf9ba816b03d438916380cd00e8e8e60237b59a9a
 bin./usr/local/bin/pqtlsn-sol 3f625ef825844973a8c2b9f805b7d097b6fb5e065de381b404cefe185e7619ec
 unit.pqtlsn-seat seat inactive disabled
 unit.pqtlsn-seat-signer seat-signer inactive disabled
+group.seat-sock seat,seat-signer
 """
 expect("seat server", [], lambda t: c.server_faults(c.seat_facts(t), True), SERVER, [
     ("passwordauthentication no", "passwordauthentication yes"), ("kbdinteractiveauthentication no", "kbdinteractiveauthentication yes"),
@@ -355,7 +356,12 @@ expect("seat server", [], lambda t: c.server_faults(c.seat_facts(t), True), SERV
     ("upgrades.periodic 1", "upgrades.periodic 0"), ("upgrades.unit enabled", "upgrades.unit disabled"), ("needrestart.seat yes\n", ""),
     ("cfd095a755949bf9", "cfd095a755949bf8"), ("bin./usr/local/bin/pqtlsn-sol 3f6", "bin./usr/local/bin/pqtlsn-sol 0f6"),
     ("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat root inactive"), ("unit.pqtlsn-seat-signer seat-signer", "unit.pqtlsn-seat-signer seat"),
-    ("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat seat active")])
+    ("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat seat active"), ("group.seat-sock seat,seat-signer", "group.seat-sock seat,seat-signer,ops"),
+    ("group.seat-sock seat,seat-signer", "group.seat-sock seat"), ("group.seat-sock seat,seat-signer\n", "")])
+UP = SERVER.replace("seat-signer inactive", "seat-signer active") + "socket 660 seat-signer seat-sock\n"
+expect("seat server, the signer running", [], lambda t: c.server_faults(c.seat_facts(t), True), UP, [
+    ("socket 660 seat-signer seat-sock", "socket 600 seat-signer seat-signer"), ("socket 660 seat-signer seat-sock", "socket 666 seat-signer seat-sock"),
+    ("socket 660 seat-signer seat-sock", "socket 660 seat-signer ops"), ("socket 660 seat-signer seat-sock\n", "")])
 expect("seat server running, answering its port", [], lambda t: c.server_faults(c.seat_facts(t), True), SERVER.replace("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat seat active") + "listen tcp/47910\n", [])
 expect("seat server, a login without a key", [], lambda t: c.server_faults(c.seat_facts(t), t == SERVER), SERVER, [("ops", "ops ")])
 

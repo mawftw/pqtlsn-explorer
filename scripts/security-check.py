@@ -672,6 +672,8 @@ echo "upgrades.unit $(systemctl is-enabled unattended-upgrades)"
 grep -q 'pqtlsn-seat' /etc/needrestart/conf.d/50-seat.conf && echo "needrestart.seat yes"
 sha256sum /usr/local/bin/pqtlsn /usr/local/bin/pqtlsn-sol | awk '{print "bin." $2, $1}'
 for u in pqtlsn-seat pqtlsn-seat-signer; do echo "unit.$u $(systemctl show -P User $u.service) $(systemctl is-active $u.service) $(systemctl is-enabled $u.service)"; done
+echo "group.seat-sock $(getent group seat-sock | cut -d: -f4)"
+[ -S /run/pqtlsn-seat-signer/signer.sock ] && echo "socket $(stat -c '%a %U %G' /run/pqtlsn-seat-signer/signer.sock)"
 """
 
 
@@ -706,6 +708,12 @@ def server_faults(facts, password_refused):
     faults += ["unattended upgrades are off"] * (one("upgrades.periodic") != "1" or one("upgrades.unit") != "enabled")
     faults += ["needrestart may restart the seat"] * (one("needrestart.seat") != "yes")
     faults += [f"{b} is not the v0.1.0 release's" for b, h in SEAT_BINARIES.items() if one("bin." + b) != h]
+    # The signer's socket: the group of the seat and the signer alone, 0660 (the signer makes it 0600, which keeps the seat
+    # out; its own uid check still serves only those two).
+    members = set(filter(None, one("group.seat-sock").split(",")))
+    faults += [f"the socket's group seat-sock has {sorted(members) or 'no members'}, not seat and seat-signer"] * (members != {"seat", "seat-signer"})
+    signer_up = one("unit.pqtlsn-seat-signer").split()[1:2] == ["active"]
+    faults += [f"the signer's socket is {one('socket') or 'missing'}, not 660 seat-signer seat-sock"] * (signer_up and one("socket") != "660 seat-signer seat-sock")
     for unit, user in (("pqtlsn-seat", "seat"), ("pqtlsn-seat-signer", "seat-signer")):
         u = one("unit." + unit).split()
         faults += [f"{unit} does not run as {user}"] * (not u or u[0] != user)
