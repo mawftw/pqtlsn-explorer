@@ -184,7 +184,8 @@ function draw(s: Stats) {
       return el(
         "tr",
         {},
-        el("td", {}, addr(r.seat)),
+        // A seat its owner closed, from the index's CloseSeat: the close's transaction, labelled with its slot.
+        el("td", {}, addr(r.seat), ...(r.closed_signature ? [el("small", { class: "reason" }, "closed, ", txLink(r.closed_signature, `slot ${fmt(num(r.closed_slot))}`))] : [])),
         el("td", {}, addr(r.owner)),
         el("td", { class: "num" }, `${rel} of ${sealed}`),
         el("td", { class: "wide" }, rate(rel, sealed)),

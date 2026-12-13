@@ -63,7 +63,8 @@
         Of the attempts each seat answered for, how many it released; the rest the program itself logged against
         the seat (its <code>pqtlsn/unreleased</code> event). A request opened again after a missing release counts once
         for each seat that tried. One that expired before any commit is not a seat's fault and is not counted. Upstream's explorer shows
-        each seat's events live; this is the same record added up over the whole history.
+        each seat's events live; this is the same record added up over the whole history. A seat its owner closed (its
+        <code>CloseSeat</code>) is marked closed, with the transaction of the close.
       </p>
       <div class="table-wrap">
         <table>

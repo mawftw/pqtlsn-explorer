@@ -280,10 +280,18 @@ SELECT request, created, prover, outcome, reason, settled, offered, paid, bond, 
 FROM pool ORDER BY created IS NULL, created DESC, create_n DESC, prover LIMIT 200
 ";
 
-/// Of the attempts each seat answered for, how many it released.
+/// Of the attempts each seat answered for, how many it released; and, for a seat its owner closed, the slot and
+/// transaction of the close (its last successful CloseSeat, with no successful CreateSeat at the address after it).
 const SEATS: &str = "
-SELECT a.seat AS seat, owners.owner AS owner, COUNT(*) AS sealed, SUM(released) AS released
-FROM answers a LEFT JOIN owners ON owners.seat = a.seat
+WITH closed AS (
+    SELECT seat, slot, signature FROM (
+        SELECT i.seat, i.name, t.slot, t.signature, ROW_NUMBER() OVER (PARTITION BY i.seat ORDER BY t.slot DESC, t.position DESC, i.tx DESC, i.pos DESC) AS last
+        FROM ix i JOIN tx t ON t.id = i.tx WHERE t.ok AND i.name IN ('CREATE_SEAT', 'CLOSE_SEAT'))
+    WHERE last = 1 AND name = 'CLOSE_SEAT'
+)
+SELECT a.seat AS seat, owners.owner AS owner, COUNT(*) AS sealed, SUM(released) AS released,
+       closed.slot AS closed_slot, closed.signature AS closed_signature
+FROM answers a LEFT JOIN owners ON owners.seat = a.seat LEFT JOIN closed ON closed.seat = a.seat
 GROUP BY a.seat ORDER BY 3 DESC, 1
 ";
 
@@ -512,7 +520,8 @@ fn run() -> Res<()> {
                 "seats" => {
                     let (sealed, released) = (num(&g("sealed")), num(&g("released")));
                     let owner = g("owner").as_str().unwrap_or("?").to_string();
-                    println!("  {}  owner {owner}  {released}/{sealed} released ({:.0}%)", text(&g("seat")), released * 100.0 / sealed.max(1.0));
+                    let closed = g("closed_slot").as_i64().map_or_else(String::new, |slot| format!("  closed at slot {slot} ({})", text(&g("closed_signature"))));
+                    println!("  {}  owner {owner}  {released}/{sealed} released ({:.0}%){closed}", text(&g("seat")), released * 100.0 / sealed.max(1.0));
                 }
                 "owners" => println!(
                     "  {}  {:>3} seats, {:>3} answering  {}/{} released",
@@ -1540,6 +1549,36 @@ mod tests {
         assert_eq!(row("op"), Some((json!(2), json!(1), json!(2), json!(1))));
         assert_eq!(row("solo"), Some((json!(1), json!(1), json!(1), json!(1))));
         assert_eq!(row("evil"), None);
+    }
+
+    /// A seat its owner closed (a successful CloseSeat) is listed as closed, with the slot and transaction of the close.
+    /// A failed CloseSeat, which anyone can send naming any seat, closes nothing; nor does a close followed by a new
+    /// CreateSeat at the same address.
+    #[test]
+    fn a_closed_seat_is_listed_as_closed() {
+        let mut db = db::open(":memory:").unwrap();
+        let mut n = 0;
+        let mut step = |db: &mut Connection, ok: bool, name: &str, acc: &[(&str, &str)]| {
+            n += 1;
+            tx(db, n, ok, "x", name, acc, &[]);
+        };
+        for (seat, r) in [("S", "A"), ("U", "B"), ("V", "C")] {
+            step(&mut db, true, "CREATE_SEAT", &[("owner", "op"), ("seat", seat)]);
+            step(&mut db, true, "CREATE_REQUEST", &[("request", r), ("seat", seat)]);
+            step(&mut db, true, "COMMIT", &[("request", r), ("seat", seat)]);
+            step(&mut db, true, "RELEASE", &[("request", r), ("seat", seat)]);
+            step(&mut db, true, "SETTLE", &[("request", r), ("seat", seat)]);
+        }
+        step(&mut db, true, "CLOSE_SEAT", &[("owner", "op"), ("seat", "S")]);
+        step(&mut db, false, "CLOSE_SEAT", &[("owner", "evil"), ("seat", "U")]);
+        step(&mut db, true, "CLOSE_SEAT", &[("owner", "op"), ("seat", "V")]);
+        step(&mut db, true, "CREATE_SEAT", &[("owner", "op"), ("seat", "V")]);
+
+        let (_, s) = compute(&db).unwrap();
+        let closed = |seat: &str| section(&s, "seats").iter().find(|r| r["seat"] == json!(seat)).map(|r| (r["closed_slot"].clone(), r["closed_signature"].clone())).unwrap();
+        assert_eq!(closed("S"), (json!(16), json!("sig16")));
+        assert_eq!(closed("U"), (Value::Null, Value::Null));
+        assert_eq!(closed("V"), (Value::Null, Value::Null));
     }
 
     /// Per prover (the COMMIT's submitter): its requests, the ones it asked itself, how many the seat
