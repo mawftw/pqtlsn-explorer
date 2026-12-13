@@ -233,16 +233,29 @@ def program():
     check("devnet runs the build we decode", (slot, digest) == (d["deploy_slot"], d["sha256"]), "" if (slot, digest) == (d["deploy_slot"], d["sha256"]) else f"deployed at slot {slot or 'none: closed'} with SHA-256 {digest}, ours is of {d['deploy_slot']}: docs/REDEPLOY.md")
 
 
+# Commits from this time on are dated in UTC: a time zone says where the machine is. Earlier history stays as it is.
+UTC_SINCE = 1797128822
+
+
+def date_faults(log):
+    """Commits of `git log --format='%h %ct %ad %cd' --date=format:%z` made since UTC_SINCE and dated outside UTC."""
+    rows = [line.split() for line in log.splitlines() if line.strip()]
+    return [r[0] for r in rows if len(r) != 4 or not r[1].isdigit() or (int(r[1]) >= UTC_SINCE and r[2:] != ["+0000", "+0000"])]
+
+
 def checkout():
-    """This checkout: the hooks run, nothing committed holds a secret, and every commit is under the public name."""
+    """This checkout: the hooks run, nothing committed holds a secret, every commit is under the public name and new ones are
+    dated in UTC."""
     git = lambda *a: subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True).stdout
-    hooks = all(os.access(ROOT / ".githooks" / h, os.X_OK) for h in ("pre-commit", "commit-msg", "scan-secrets.sh"))
+    hooks = all(os.access(ROOT / ".githooks" / h, os.X_OK) for h in ("pre-commit", "commit-msg", "pre-push", "scan-secrets.sh", "utc-dates.sh"))
     check("the privacy hooks are on", hooks and git("config", "core.hooksPath").strip() == ".githooks")
     found = [f for f in TRACKED if not f.endswith(".db") and f != ".githooks/scan-secrets.sh" and subprocess.run([ROOT / ".githooks/scan-secrets.sh", ROOT / f], cwd=ROOT, capture_output=True).returncode]
     check("no secret or personal data in the files", not found, found or "")
     who = {tuple(x.split("\t")) for x in git("log", "--all", "--format=%an%x09%ae%n%cn%x09%ce").splitlines()}
     strange = [x for x in who if x[0] != OWNER or not x[1].endswith(f"+{OWNER}@users.noreply.github.com")]
     check("every commit is under the public name", bool(who) and not strange, f"{len(strange)} other name(s) or address(es)" if strange else "")
+    late = date_faults(git("log", "--all", "--format=%h %ct %ad %cd", "--date=format:%z"))
+    check("every new commit is dated in UTC", not late, late or "")
 
 
 def advisories():

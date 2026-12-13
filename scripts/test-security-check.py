@@ -36,6 +36,9 @@ for f in ("stats.yml", "ci.yml"):
     ])
 expect("a job's name", [], c.workflow_faults, "permissions: {contents: read}\non: push\njobs:\n  build-page:\n    timeout-minutes: 1\n    steps: []\n", [("    timeout-minutes: 1\n", "")])
 
+LOG = f"aaa {c.UTC_SINCE} +0000 +0000\nbbb {c.UTC_SINCE - 1} -0700 -0700\n"
+expect("commit dates", [], c.date_faults, LOG, [("aaa 1797128822 +0000 +0000", "aaa 1797128822 -0700 +0000"), ("aaa 1797128822 +0000 +0000", "aaa 1797128822 +0000 +0300"), ("+0000 +0000\n", "+0000\n")])
+
 MANIFEST = 'pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "aaa" }\n'
 LOCK = 'name = "pqtlsn-sol-wire"\nversion = "0.1.0"\nsource = "git+https://github.com/emberian/pqtlsn?rev=aaa#aaa"\n'
 expect("wire crate", {"aaa"}, lambda t: c.wire_commits(*t.split("---\n")), f"{MANIFEST}---\n{LOCK}", [('rev = "aaa"', 'branch = "main"'), ("?rev=aaa", "?branch=main"), ("#aaa", "#bbb"), ("emberian/pqtlsn?", "someone/pqtlsn?")])

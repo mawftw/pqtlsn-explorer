@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# A rebase, `git am` or a cherry-pick keeps a date the commit hook never saw: push nothing new dated outside UTC.
+"$(dirname "$0")/utc-dates.sh" push "$1"

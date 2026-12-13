@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
 # Scan the commit message too (it is public on GitHub).
-"$(dirname "$0")/scan-secrets.sh" "$1"
+"$(dirname "$0")/scan-secrets.sh" "$1" || exit 1
+# Dates in UTC only: a time zone says where the machine is.
+"$(dirname "$0")/utc-dates.sh" ident
