@@ -52,3 +52,7 @@ web/public/apis.json
 # a closed deployment's archive is frozen and committed (web/public/archive/<program>/)
 !web/public/archive/*/index.db
 !web/public/archive/*/stats.json
+
+# Python bytecode carries the absolute path it was compiled at.
+__pycache__/
+*.pyc
