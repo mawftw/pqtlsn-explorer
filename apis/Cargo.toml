@@ -10,9 +10,9 @@ publish = false
 
 [dependencies]
 # Upstream's own receipt verifier, value extractor and limits, at the commit devnet runs.
-pqtlsn-mpc = { git = "https://github.com/emberian/pqtlsn", rev = "1b44a7ff3c42ac4e00513f4c38f279bebea36476" }
-pqtlsn-tls = { git = "https://github.com/emberian/pqtlsn", rev = "1b44a7ff3c42ac4e00513f4c38f279bebea36476" }
-pqtlsn-wire = { git = "https://github.com/emberian/pqtlsn", rev = "1b44a7ff3c42ac4e00513f4c38f279bebea36476" }
-pqtlsn-sol-extract = { git = "https://github.com/emberian/pqtlsn", rev = "1b44a7ff3c42ac4e00513f4c38f279bebea36476" }
-pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "1b44a7ff3c42ac4e00513f4c38f279bebea36476" }
+pqtlsn-mpc = { git = "https://github.com/emberian/pqtlsn", rev = "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59" }
+pqtlsn-tls = { git = "https://github.com/emberian/pqtlsn", rev = "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59" }
+pqtlsn-wire = { git = "https://github.com/emberian/pqtlsn", rev = "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59" }
+pqtlsn-sol-extract = { git = "https://github.com/emberian/pqtlsn", rev = "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59" }
+pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59" }
 serde_json = "1"

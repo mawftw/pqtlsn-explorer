@@ -405,12 +405,12 @@ dependencies = [
 [[package]]
 name = "pqtlsn-sbf-crypto"
 version = "0.1.0"
-source = "git+https://github.com/emberian/pqtlsn?rev=1b44a7ff3c42ac4e00513f4c38f279bebea36476#1b44a7ff3c42ac4e00513f4c38f279bebea36476"
+source = "git+https://github.com/emberian/pqtlsn?rev=4b7a520dfff90b30e2ce4d90c6499f720a1c9b59#4b7a520dfff90b30e2ce4d90c6499f720a1c9b59"
 
 [[package]]
 name = "pqtlsn-sol-wire"
 version = "0.1.0"
-source = "git+https://github.com/emberian/pqtlsn?rev=1b44a7ff3c42ac4e00513f4c38f279bebea36476#1b44a7ff3c42ac4e00513f4c38f279bebea36476"
+source = "git+https://github.com/emberian/pqtlsn?rev=4b7a520dfff90b30e2ce4d90c6499f720a1c9b59#4b7a520dfff90b30e2ce4d90c6499f720a1c9b59"
 dependencies = [
  "pqtlsn-sbf-crypto",
  "pqtlsn-wire",
@@ -419,7 +419,7 @@ dependencies = [
 [[package]]
 name = "pqtlsn-wire"
 version = "0.1.0"
-source = "git+https://github.com/emberian/pqtlsn?rev=1b44a7ff3c42ac4e00513f4c38f279bebea36476#1b44a7ff3c42ac4e00513f4c38f279bebea36476"
+source = "git+https://github.com/emberian/pqtlsn?rev=4b7a520dfff90b30e2ce4d90c6499f720a1c9b59#4b7a520dfff90b30e2ce4d90c6499f720a1c9b59"
 
 [[package]]
 name = "proc-macro2"

@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 # Every account layout comes from upstream's wire crate, pinned to the commit we test against.
-pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "1b44a7ff3c42ac4e00513f4c38f279bebea36476" }
+pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "4b7a520dfff90b30e2ce4d90c6499f720a1c9b59" }
 base64 = "0.22"
 bs58 = "0.5"
 # `bundled`: SQLite is compiled in, nothing to install.

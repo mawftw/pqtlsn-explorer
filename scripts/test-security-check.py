@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The security check must notice what it is there to notice: each of its readers gets a good input, which must pass,
 and the same one broken, which must not. Offline."""
-import importlib.util, os, sqlite3, subprocess, sys, tempfile
+import importlib.util, json, os, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -46,6 +46,11 @@ expect("API table", [], lambda t: c.apis_faults(t, 1797128822 + 86400), APIS, [
 ])
 LOCK2 = 'name = "rsa"\nversion = "0.9.10"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
 expect("lock reading", ([("x/Cargo.lock", "crates.io", "rsa", "0.9.10")], {"registry+https://github.com/rust-lang/crates.io-index"}), lambda t: c.lock_queries("x/Cargo.lock", t), f"[[package]]\n{LOCK2}", [("0.9.10", "0.9.11"), ("registry+", "git+")])
+
+ALERT = {"dependency": {"manifest_path": "apis/Cargo.lock", "package": {"name": "rsa"}}, "security_advisory": {"ghsa_id": "GHSA-c38w-74pg-36hr", "identifiers": [{"type": "CVE", "value": "CVE-2023-49092"}]}}
+VERSIONS = {("apis/Cargo.lock", "rsa"): "0.9.10"}
+expect("judged alert", True, lambda t: c.judged(json.loads(t), VERSIONS), json.dumps(ALERT), [("apis/Cargo.lock", "Cargo.lock"), ('"rsa"', '"rsb"'), ("GHSA-c38w-74pg-36hr", "GHSA-xxxx-xxxx-xxxx")])
+expect("judged alert, other version", False, lambda t: c.judged(json.loads(t), {("apis/Cargo.lock", "rsa"): "0.9.11"}), json.dumps(ALERT), [])
 
 MANIFEST = 'pqtlsn-sol-wire = { git = "https://github.com/emberian/pqtlsn", rev = "aaa" }\n'
 LOCK = 'name = "pqtlsn-sol-wire"\nversion = "0.1.0"\nsource = "git+https://github.com/emberian/pqtlsn?rev=aaa#aaa"\n'

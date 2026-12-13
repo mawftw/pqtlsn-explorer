@@ -36,10 +36,10 @@ KNOWN = {
     ("apis/Cargo.lock", "curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic in Ed25519 verification of a server's signature",
     # Upstream's command line client, as the weekly job builds it: the same crates, used by pqtlsn-tls the same way (sigalgs.rs
     # verifies a server's RSA, ECDSA and Ed25519 signatures; no private key of these kinds is made).
-    ("upstream 1b44a7f Cargo.lock", "rsa", "0.9.10", "RUSTSEC-2023-0071"): "timing of a private-key operation; only public keys are used",
-    ("upstream 1b44a7f Cargo.lock", "rsa", "0.9.10", "GHSA-c38w-74pg-36hr"): "the same advisory as RUSTSEC-2023-0071",
-    ("upstream 1b44a7f Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
-    ("upstream 1b44a7f Cargo.lock", "curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic in Ed25519 verification of a server's signature",
+    ("upstream 4b7a520 Cargo.lock", "rsa", "0.9.10", "RUSTSEC-2023-0071"): "timing of a private-key operation; only public keys are used",
+    ("upstream 4b7a520 Cargo.lock", "rsa", "0.9.10", "GHSA-c38w-74pg-36hr"): "the same advisory as RUSTSEC-2023-0071",
+    ("upstream 4b7a520 Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
+    ("upstream 4b7a520 Cargo.lock", "curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic in Ed25519 verification of a server's signature",
 }
 OTHER_DEPS = r"(yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|requirements.*\.txt|pyproject\.toml|uv\.lock|go\.mod|Gemfile|Dockerfile.*|(docker-)?compose.*\.ya?ml|\.gitmodules)"
 TRACKED = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
@@ -207,10 +207,22 @@ def access():
         check(f"no {name}", n == 0, n or "")
 
 
+def judged(alert, versions):
+    """Whether an open dependency alert is an advisory judged in KNOWN, for the lock file, package and version it is about."""
+    lock, name = alert["dependency"]["manifest_path"], alert["dependency"]["package"]["name"]
+    ids = {i["value"] for i in alert["security_advisory"]["identifiers"]} | {alert["security_advisory"]["ghsa_id"]}
+    return any((lock, name, versions.get((lock, name)), i) in KNOWN for i in ids)
+
+
 def alerts():
-    for name, path in (("secret alerts", "/secret-scanning/alerts?state=open"), ("dependency alerts", "/dependabot/alerts?state=open")):
-        a = gh(path, True)
-        check(f"no open {name}", not a, [x.get("html_url") for x in a] or "")
+    check("no open secret alerts", not (a := gh("/secret-scanning/alerts?state=open", True)), [x.get("html_url") for x in a] or "")
+    versions = {(f, n): v for f in TRACKED if f.endswith("Cargo.lock") for f, _, n, v in lock_queries(f, (ROOT / f).read_text())[0]}
+    a = gh("/dependabot/alerts?state=open", True)
+    for x in a:
+        if judged(x, versions):
+            print(f"info  open dependency alert {x['html_url']}, judged in KNOWN")
+    a = [x["html_url"] for x in a if not judged(x, versions)]
+    check("no open dependency alerts but judged ones", not a, a or "")
     a = [x for x in gh("/security-advisories", True) if x["state"] in ("triage", "draft")]
     check("no private vulnerability report waiting", not a, [x["html_url"] for x in a] or "")
     # Titles are written by strangers: only links are printed.
