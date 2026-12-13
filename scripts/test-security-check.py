@@ -27,6 +27,27 @@ expect("page", [], c.page_faults, f"<html><head>{META}{SCRIPT}</head><body><p>x<
     (SCRIPT, ""), (SCRIPT, f"<!-- {SCRIPT} -->"), ("<p>x</p>", "<script>1</script>"), ("<p>x</p>", '<img src="//example.org/x">'), ("./a.js", "https://example.org/a.js"),
 ])
 
+# What the site publishes, the indexes included, is held to the commit hooks' patterns. The samples are built at run time, so
+# this file holds none of them; an address set aside for documentation is no one's, for the hooks and the site alike.
+d, s = ".", "\\"
+SAMPLES = ["gh" + "p_" + "a1B2" * 9, "-----BEGIN " + "PRIVATE KEY-----", "/ho" + "me/someone/x", "C:" + s + "Users" + s + "someone" + s + "x", d.join(["81", "64", "12", "7"])]
+
+
+def db_with(text):
+    with tempfile.TemporaryDirectory() as t:
+        db = sqlite3.connect(f"{t}/i.db")
+        db.executescript("CREATE TABLE ix (fields TEXT);")
+        db.execute("INSERT INTO ix VALUES (?)", (text,))
+        db.commit()
+        db.close()
+        return Path(f"{t}/i.db").read_bytes()
+
+
+HERE = '{"url": "https://a.example/HERE", "from": "192.0.2.17"}'
+expect("site privacy, the page", [], lambda t: c.site_faults({"/": f"<html><body><p>{t}</p></body></html>"}), HERE, [("HERE", x) for x in SAMPLES])
+expect("site privacy, an index", [], lambda t: c.site_faults({"index.db": db_with(t)}), HERE, [("HERE", x) for x in SAMPLES])
+expect("site privacy, a data file", [], lambda t: c.site_faults({"stats.json": t}), HERE, [("HERE", x) for x in SAMPLES])
+
 for f in ("stats.yml", "ci.yml"):
     text = (ROOT / ".github/workflows" / f).read_text()
     expect(f, [], c.workflow_faults, text, [
@@ -98,6 +119,50 @@ DOC = """| | address | built from | SHA-256 of the `.so` | size |
 """
 expect("DEVNET rows", [], lambda t: c.devnet_faults(t, DEPLOYMENTS), DOC, [("`9Lr7roZL`](https://explorer.solana.com/address/9Lr7roZL?", "`9Lr7roZM`](https://explorer.solana.com/address/9Lr7roZM?"),
     ("`4b7a520`", "`1b44a7f`"), ("`c202b8`", "`51dd05`"), ("4qi7M6Wv…](https://explorer.solana.com/tx/4qi7M6Wv?", "aX1jrVtW…](https://explorer.solana.com/tx/aX1jrVtW?"), ("| registry sentry | [", "| sentry | ["), ("| registry sentry | the same", "| registry sentry, the same")])
+
+# A published index recounted against the chain, here two recorded devnet transactions (the indexer's own fixtures) behind
+# a recorded RPC. The index changed and its SHA-256 published anew must not pass: that hash comes from the same site.
+OLD = "aQTLjz5u3FJMd2y1qZiMadaHktSoXUfqzrMCMX7cQwS"
+FIX = [json.loads((ROOT / f"indexer/tests/fixtures/{n}.json").read_text()) for n in ("settle", "failed")]
+LATER = {"signature": "5" * 88, "slot": FIX[0]["slot"] + 1}  # after the index's last slot: not yet its to hold
+
+
+def recorded(method, params):
+    if method == "getSignaturesForAddress":
+        return [LATER] + [{"signature": t["transaction"]["signatures"][0], "slot": t["slot"], "transactionIndex": t["transactionIndex"]} for t in FIX]
+    return next(t for t in FIX if t["transaction"]["signatures"][0] == params[0])
+
+
+MINT, ASKED = "BZJ9BuNDntUS6Kg5pDkA9y2UDeuHyvMbw7YXsF9QMeBB", "hMaJVDnZJKc7JuQ6RXDQY4Ba4kptyoy4fZteo2TZT5n"
+UNANSWERED = "unanswered: the server answered, but not the question asked"
+PAGE = {"requests": [{"request": ASKED, "outcome": UNANSWERED}], "outcomes": [{"outcome": UNANSWERED, "requests": 1}]}
+
+
+def recounted(script, page=PAGE):
+    with tempfile.TemporaryDirectory() as d:
+        db = sqlite3.connect(f"{d}/i.db")
+        db.executescript(f"""CREATE TABLE tx (id INTEGER PRIMARY KEY, signature, slot, ok, fee); CREATE TABLE ix (tx, pos, tag, name);
+            CREATE TABLE token_change (tx, account, mint, delta); CREATE TABLE sol_change (tx, account, delta); CREATE TABLE request_event (tx, pos, settled, state, code, request);
+            INSERT INTO tx VALUES (1, '{FIX[0]["transaction"]["signatures"][0]}', {FIX[0]["slot"]}, 1, 5000), (2, '{FIX[1]["transaction"]["signatures"][0]}', {FIX[1]["slot"]}, 0, 5000);
+            INSERT INTO ix VALUES (1, 0, 12, 'SETTLE');
+            INSERT INTO token_change VALUES (1, '3nc3xPn1fws6Q5gyP9PWujVVa1TYgeKQ9keRfKBiJsRR', '{MINT}', -286230000), (1, '79aKMZQ3dj4nV6m4ru9Hi9ERnE2tEzn2M2QSoTzS4vL6', '{MINT}', 9120000),
+                (1, 'BwwD89eQpZofoX36FxLjqY1ZLkoa8sqxjbYZ6E1ALVuG', '{MINT}', 186910000), (1, 'GrAtjm8G5L6JEbRVWJhVif9nNayfHw617591RfZZDD4P', '{MINT}', 90200000);
+            INSERT INTO sol_change VALUES (1, '9jCYhUZSQg3PJha4Bh5r9QgfcdNiLquG2s3R5oFuYZcn', -5000), (2, '4L2m9w6m5QmNZv3XgRKiNKLBgNXPXQYv8pZfmeKBRwBo', -5000);
+            INSERT INTO request_event VALUES (1, 0, 1, 5, 46, '{ASKED}');""" + script)
+        db.close()
+        raw = Path(f"{d}/i.db").read_bytes()
+    # Only the file is given: a SHA-256 published anew beside it would name it whatever was changed.
+    return c.recount_faults(raw, OLD, recorded, json.loads((ROOT / "indexer/layouts.json").read_text())["tags"], page)
+
+
+expect("recount", [], recounted, "SELECT 1;", [("SELECT 1", x) for x in (
+    "UPDATE request_event SET code = code + 1", "UPDATE request_event SET state = 4", "DELETE FROM request_event", f"INSERT INTO request_event VALUES (1, 0, 0, 5, 46, '{ASKED}')",
+    "UPDATE token_change SET delta = delta * 10", "DELETE FROM token_change WHERE delta < 0", "UPDATE sol_change SET delta = delta * 10", "DELETE FROM sol_change WHERE tx = 2",
+    "UPDATE tx SET ok = 1", "UPDATE tx SET fee = 50000 WHERE id = 1", "DELETE FROM tx WHERE id = 2", "INSERT INTO tx VALUES (3, 'x', 1, 1, 5000)", f"UPDATE tx SET slot = {FIX[0]['slot'] + 1} WHERE id = 1",
+    "UPDATE ix SET tag = 13, name = 'CLOSE_REQUEST'", "UPDATE ix SET name = 'CLOSE_REQUEST'", "UPDATE ix SET name = 'tag 12'", "DELETE FROM ix", "INSERT INTO ix VALUES (2, 0, 12, 'SETTLE')")])
+expect("recount, the page's outcomes", [], lambda t: recounted("SELECT 1;", json.loads(t)), json.dumps(PAGE), [
+    (f'"outcome": "{UNANSWERED}"}}]', '"outcome": "fulfilled: the server\'s response answered every query"}]'), (UNANSWERED, "expired: no committed response"),
+    ('"requests": 1', '"requests": 2'), (ASKED, "x" + ASKED[1:]), (f'"requests": [{{"request": "{ASKED}", "outcome": "{UNANSWERED}"}}]', '"requests": []')])
 
 # The step that starts from the published index, with a web of our own behind `curl`.
 step = next(s["run"] for s in c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"] if s.get("name", "").startswith("Without a cached index"))
@@ -198,6 +263,32 @@ for case in ("same", "more now", "nothing yet", "another program", "none publish
     expect(f"publish only more, {case}", "publishes", grow, case, [])
 for case in ("down", "base shorter", "sentry shorter", "lockfile shorter"):
     expect(f"publish only more, {case}", "stops", grow, case, [])
+
+# The step that scans every file about to be published, the way the security check scans the site.
+steps = c.yaml.safe_load((ROOT / ".github/workflows/stats.yml").read_text())["jobs"]["build"]["steps"]
+names = [s.get("name", s.get("uses", "")) for s in steps]
+scan_at = next((i for i, n in enumerate(names) if n.startswith("Refuse to publish a secret")), len(names))
+expect("the privacy scan comes before the page is uploaded", True, lambda _: scan_at < next(i for i, n in enumerate(names) if n.startswith("actions/upload-pages-artifact")), "", [])
+
+
+def publish(text, where="built"):
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        (d / "web/dist/assets").mkdir(parents=True)
+        (d / "scripts").symlink_to(ROOT / "scripts")
+        (d / "web/dist/index.html").write_text("<p>x</p>")
+        (d / "web/dist/assets/a.js").write_text(f"let a = {text!r}" if where == "built" else "let a = 1")
+        (d / "web/dist/index.db").write_bytes(db_with(text if where == "chain" else "x"))
+        (d / "web/dist/stats.json").write_text(text if where == "chain" else "{}")
+        # With no such step, everything is published.
+        ran = subprocess.run(["bash", "-e", "-c", steps[scan_at]["run"]], cwd=d, capture_output=True).returncode if scan_at < len(steps) else 0
+        return "stops" if ran else "publishes"
+
+
+expect("publish only what passes the privacy scan", "publishes", publish, HERE, [("HERE", x) for x in SAMPLES])
+# Chain data, which anyone can write, never stops publishing (security-check.py's `data` reports it).
+for i, x in enumerate(SAMPLES):
+    expect(f"chain data does not stop publishing, sample {i}", "publishes", lambda t: publish(t, "chain"), x, [])
 
 print("all noticed" if not failed else f"{failed} failed")
 sys.exit(bool(failed))

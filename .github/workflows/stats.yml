@@ -305,13 +305,12 @@ jobs:
             done
             (cd dist && sha256sum "$f" > "$f.sha256")
           done
-      - name: Refuse to publish local paths
-        run: |
-          # Only the files we build: stats.json and the indexes hold chain data, which anyone can write
-          # (a request for a URL with /home/ in it must not stop publishing).
-          if grep -r -a -l -E '/Users/|/home/' web/dist --exclude=stats.json --exclude=index.db --exclude=sentry.db --exclude=lockfile.db; then
-            echo "a local path is in the build"; exit 1
-          fi
+      - name: Refuse to publish a secret or personal data
+        # Every file we build, by the commit hooks' own patterns (keys, tokens, local paths, addresses), as
+        # scripts/security-check.py scans the site; only the kind and the file are printed, never the value. Not
+        # stats.json and the indexes: they hold chain data, which anyone can write (a request for a URL with /home/ in
+        # it must not stop publishing); security-check.py's `data` reports what is in them.
+        run: find web/dist -type f ! -name stats.json ! -name '*.db' -print0 | xargs -0 python3 scripts/scan-published.py
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: web/dist

@@ -12,7 +12,8 @@ It grows with the project: workflows, lock files and published pages are found, 
 `coverage` reports a part of the repository that nobody has thought about here yet. A change that
 adds such a part adds its checks, and its entry in PARTS, in the same commit.
 """
-import base64, hashlib, importlib.util, ipaddress, json, os, re, sqlite3, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import base64, hashlib, importlib.util, ipaddress, json, os, random, re, sqlite3, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -21,6 +22,9 @@ import yaml
 _spec = importlib.util.spec_from_file_location("privacy", Path(__file__).resolve().parent.parent / ".githooks/privacy.py")
 privacy = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(privacy)
+_spec = importlib.util.spec_from_file_location("scan_published", Path(__file__).resolve().parent / "scan-published.py")
+scan_published = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(scan_published)
 
 REPO = "mawftw/pqtlsn-explorer"
 OWNER = REPO.split("/")[0]
@@ -105,6 +109,11 @@ def page_faults(html):
     faults += [f"{k} {v}" for k, v in page.policy.items() if v not in ("'none'", "'self'")]
     faults += ["a script written into the page"] * page.inline + ["no script of its own: it would show nothing"] * (not page.entry)
     return faults + [x for x in page.loads if re.match(r"\s*(\w+:|//)", x)]
+
+
+def site_faults(published):
+    """Secrets and personal data in what the site publishes ({name: text or bytes}), by the commit hooks' own patterns."""
+    return scan_published.findings(published)
 
 
 def workflow_faults(text):
@@ -235,6 +244,164 @@ def fetch(url, data=None, raw=False):
         return b if raw else b.decode()
 
 
+DEVNET = "https://api.devnet.solana.com"
+
+
+def rpc(method, params):
+    """A read-only call to devnet's public endpoint, at most four a second; a refusal for rate is waited out twice."""
+    for wait in (0.25, 5, 15):
+        time.sleep(wait)
+        try:
+            answer = json.loads(fetch(DEVNET, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                continue
+            raise
+        if "error" in answer:
+            raise RuntimeError(f"{method}: {str(answer['error'])[:200]}")
+        return answer["result"]
+    raise RuntimeError(f"{method}: devnet refused for rate three times")
+
+
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def b58decode(text):
+    n = 0
+    for ch in text:
+        n = n * 58 + B58.index(ch)
+    return b"\0" * (len(text) - len(text.lstrip("1"))) + n.to_bytes((n.bit_length() + 7) // 8, "big")
+
+
+def b58encode(raw):
+    n, out = int.from_bytes(raw, "big"), ""
+    while n:
+        n, r = divmod(n, 58)
+        out = B58[r] + out
+    return "1" * (len(raw) - len(raw.lstrip(b"\0"))) + out
+
+
+# A `pqtlsn/request` event's body as upstream's wire crate lays it out (`event::request` at the commit we pin): kind at 0
+# (1 concluded, 2 settled), state at 1, code (u32) at 2, request at 7; the value's length at 210, the value from 211, at most
+# 128 bytes of it. Read here apart from the indexer's decoder, so that a mistake in either shows as a difference.
+REQUEST_EVENT = b"pqtlsn/request"
+
+
+def chain_reading(tx, program):
+    """What a transaction (`getTransaction`, json) says, read apart from the indexer: whether it succeeded, its fee, the first
+    data byte (the tag) of each of `program`'s instructions in the order they ran, the token and SOL changes, and the
+    `pqtlsn/request` events the program itself logged, each with which of its calls logged it."""
+    meta, msg = tx["meta"], tx["transaction"]["message"]
+    keys = msg["accountKeys"] + [k for part in ("writable", "readonly") for k in (meta.get("loadedAddresses") or {}).get(part, [])]
+    inner = meta.get("innerInstructions") or []
+    tags = [d[0] for n, top in enumerate(msg["instructions"]) for ix in [top] + [i for x in inner if x["index"] == n for i in x["instructions"]]
+            if keys[ix["programIdIndex"]] == program and (d := b58decode(ix["data"]))]
+    pre, post = ({b["accountIndex"]: (b["mint"], int(b["uiTokenAmount"]["amount"])) for b in meta[k] or []} for k in ("preTokenBalances", "postTokenBalances"))
+    tokens = sorted((keys[i], (post.get(i) or pre[i])[0], post.get(i, ("", 0))[1] - pre.get(i, ("", 0))[1]) for i in pre.keys() | post.keys())
+    sol = sorted((k, b - a) for k, a, b in zip(keys, meta["preBalances"], meta["postBalances"]) if b != a)
+    running, calls, events = [], 0, []
+    for line in meta.get("logMessages") or []:
+        w = line.split(" ")
+        if w[:2] == ["Program", "log:"]:
+            continue
+        if len(w) == 4 and w[0] == "Program" and w[2] == "invoke":
+            running.append((w[1], calls))
+            calls += w[1] == program
+        elif len(w) >= 3 and w[0] == "Program" and (w[2:] == ["success"] or w[2] == "failed:") and running and running[-1][0] == w[1]:
+            running.pop()
+        elif w[:2] == ["Program", "data:"] and running and running[-1][0] == program:
+            try:
+                parts = [base64.b64decode(x, validate=True) for x in w[2:]]
+            except ValueError:
+                continue
+            body = parts[1] if len(parts) == 2 and parts[0] == REQUEST_EVENT else b""
+            if 211 <= len(body) <= 211 + 128 and len(body) == 211 + body[210] and body[0] in (1, 2):
+                events.append((running[-1][1], int(body[0] == 2), body[1], int.from_bytes(body[2:6], "little"), b58encode(body[7:39])))
+    ok = meta["err"] is None
+    return {"ok": int(ok), "fee": meta["fee"], "tags": tags, "tokens": [x for x in tokens if x[2]], "sol": sol, "events": events if ok else []}
+
+
+def recount_faults(raw, program, rpc, tags, page=None, most=300):
+    """Where a published index is not what the chain says: the transactions that mention `program` up to the index's last
+    slot (finalized), and of each (all of them, or `most` chosen at random) whether it succeeded, its fee, its instructions,
+    token and SOL changes and request events, read from the transaction itself. `tags`: the generated names of the
+    program's instructions. With `page` (the published stats.json), the outcomes it shows are recounted too. A hash
+    published beside the index proves nothing here: it comes from the same site."""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "index.db").write_bytes(raw)
+        db = sqlite3.connect(f"file:{d}/index.db?mode=ro", uri=True)
+        rows = lambda sql: db.execute(sql).fetchall()
+        (last,) = db.execute("SELECT MAX(slot) FROM tx").fetchone()
+        slots = dict(rows("SELECT signature, slot FROM tx"))
+        held = {s: {"ok": ok, "fee": fee, "tags": [], "tokens": [], "sol": [], "events": []} for s, ok, fee in rows("SELECT signature, ok, fee FROM tx")}
+        names = rows("SELECT DISTINCT tag, name FROM ix")
+        for s, tag in rows("SELECT t.signature, i.tag FROM ix i JOIN tx t ON t.id = i.tx ORDER BY t.id, i.pos"):
+            held[s]["tags"].append(tag)
+        for s, *x in rows("SELECT t.signature, c.account, c.mint, c.delta FROM token_change c JOIN tx t ON t.id = c.tx ORDER BY 1, 2"):
+            held[s]["tokens"].append(tuple(x))
+        for s, *x in rows("SELECT t.signature, c.account, c.delta FROM sol_change c JOIN tx t ON t.id = c.tx ORDER BY 1, 2"):
+            held[s]["sol"].append(tuple(x))
+        for s, *x in rows("SELECT t.signature, e.pos, e.settled, e.state, e.code, e.request FROM request_event e JOIN tx t ON t.id = e.tx ORDER BY 1, 2"):
+            held[s]["events"].append(tuple(x))
+        db.close()
+    # One name a tag, one tag a name, and the generated name where there is one: a tag is what the chain shows.
+    by_tag, by_name = {}, {}
+    for tag, name in names:
+        by_tag.setdefault(tag, set()).add(name)
+        by_name.setdefault(name, set()).add(tag)
+    generated = {v: k for k, v in tags.items()}
+    faults = [f"instructions of tag {t} named {n}" for t, n in names if generated.get(t, n) != n or n in tags and tags[n] != t or n.startswith("tag ") and n != f"tag {t}"]
+    faults += [f"tag {t} under several names" for t, n in by_tag.items() if len(n) > 1] + [f"{n} under several tags" for n, t in by_name.items() if len(t) > 1]
+    listed, before = {}, None
+    while True:
+        got = rpc("getSignaturesForAddress", [program, {"limit": 1000, "commitment": "finalized", **({"before": before} if before else {})}])
+        listed.update({x["signature"]: (x["slot"], x.get("transactionIndex") or 0) for x in got})
+        if len(got) < 1000:
+            break
+        before = got[-1]["signature"]
+    chain = {s for s, (slot, _) in listed.items() if last is not None and slot <= last}
+    faults += [f"{n} transactions on the chain up to slot {last} are not in it" for n in [len(chain - held.keys())] if n]
+    faults += [f"{n} transactions in it are not on the chain" for n in [len(held.keys() - listed.keys())] if n]
+    faults += [f"{n} transactions in it at another slot than the chain's" for n in [sum(listed[s][0] != slot for s, slot in slots.items() if s in listed)] if n]
+    both = sorted(chain & held.keys())
+    read = both if len(both) <= most else random.sample(both, most)
+    if read is not both:
+        print(f"info  {program[:8]}…: {most} of {len(both)} transactions read again, chosen at random")
+    differ, ended = Counter(), {}
+    for s in sorted(read, key=lambda s: listed[s]):
+        now = chain_reading(rpc("getTransaction", [s, {"encoding": "json", "maxSupportedTransactionVersion": 1, "commitment": "finalized"}]), program)
+        # Two events of one call may be logged in either order.
+        differ.update(k for k in now if (sorted(now[k]) != sorted(held[s][k]) if k == "events" else now[k] != held[s][k]))
+        for pos, _, state, code, request in now["events"]:
+            ended[request] = (state, code)
+    faults += [f"{n} transactions whose {k} differ from the chain's" for k, n in sorted(differ.items())]
+    if page is not None and read is both:
+        faults += outcome_faults(ended, page["requests"], page["outcomes"])
+    return faults
+
+
+# How the page words a request's last logged state (upstream's own words, cut short), and an expired one's code.
+WORDS = {3: "released, settled unopened", 4: "fulfilled:", 5: "unanswered:", 6: "no answer:", 7: "expired:", 8: "faulted:", 9: "sealed:"}
+EXPIRED = {1: "expired: no committed response", 2: "expired: the seat did not release", 6: "expired: not released, and the chain cannot tell whose fault"}
+NOT_LOGGED = ("not settled yet", "released: outcome not known (log cut)", "expired: reason not known (log cut)", "expired: no committed response")
+
+
+def outcome_faults(ended, requests, outcomes):
+    """Where the page's outcomes are not what the program logged. `ended`: each request's last (state, code) on the chain;
+    `requests` and `outcomes`: the page's sections. Two requests at one address are left out: the chain's last is the later's."""
+    seen = Counter(r["request"] for r in requests)
+    wrong = 0
+    for r in (r for r in requests if seen[r["request"]] == 1):
+        state, code = ended.get(r["request"], (None, None))
+        want = NOT_LOGGED if state is None else EXPIRED.get(code, "ended in a way") if state == 7 else WORDS.get(state, "ended in a way")
+        wrong += not (r["outcome"] in want if state is None else (r["outcome"] or "").startswith(want))
+    faults = [f"{wrong} requests whose outcome is not what the program logged"] * bool(wrong)
+    if len(requests) < 200:  # the page lists the newest 200
+        faults += [f"{n} requests the program logged are not on the page" for n in [len(ended.keys() - seen.keys())] if n]
+        faults += ["the outcomes do not add up to the requests listed"] * (Counter(r["outcome"] for r in requests) != {o["outcome"]: o["requests"] for o in outcomes})
+    return faults
+
+
 def protections():
     s = gh("")["security_and_analysis"]
     for k in ("secret_scanning", "secret_scanning_push_protection"):
@@ -309,13 +476,16 @@ def page():
         for x in Page(html).loads if not faults else []:
             # raises if it is not there
             published[x] = fetch(urllib.parse.urljoin(f"{SITE}/{p}", x), raw=True).decode("utf-8", "replace")
-    # Where someone is: only the kind and the file are printed, never the value.
-    found = sorted({f"{kind} in {name}" for name, text in published.items() for kind, _ in privacy.find(text)})
-    check("the site publishes no IP address, Windows user path or coordinates", not found, found or "")
+    # The open data too: the indexes, and the archive's files.
+    for f in ["index.db", "sentry.db", "lockfile.db"] + [f.removeprefix("web/public/") for f in TRACKED if f.startswith("web/public/") and f.endswith((".json", ".db"))]:
+        published[f] = fetch(f"{SITE}/{f}", raw=True)
+    # Only the kind and the file are printed, never the value.
+    found = site_faults(published)
+    check("the site publishes no secret, home path, IP address, Windows user path or coordinates", not found, found or "")
     # The words of .git/private-words (this machine only; CI has none): never printed, only the file they are in.
     wf = ROOT / ".git" / "private-words"
     words = [w.strip().casefold() for w in wf.read_text("utf-8").splitlines() if w.strip()] if wf.exists() else []
-    hits = sorted({name for name, text in published.items() for w in words if w in text.casefold()})
+    hits = sorted({name for name, text in published.items() for w in words if w in (text.decode("utf-8", "replace") if isinstance(text, bytes) else text).casefold()})
     if words:
         check("the site publishes none of the private words", not hits, hits or "")
     else:
@@ -341,15 +511,23 @@ def data():
     said = fetch(f"{SITE}/index.db.sha256").split()[0]
     faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != said)
     check("the published index is whole, and what the page was drawn from", not faults, faults or "")
+    deployments = json.loads((ROOT / "indexer/deployment.json").read_text())
+    tags = lambda f: json.loads((ROOT / f"indexer/{f}").read_text())["tags"]
+    faults = recount_faults(raw, deployments["sol-pqtlsn"]["program"], rpc, tags("layouts.json"), s)
+    check("the published index and the outcomes on the page are what the chain says, recounted from its transactions", not faults, faults or "")
     raw = fetch(f"{SITE}/sentry.db", raw=True)
     faults = program_index_faults(raw, s["summary"]["sentry"], s["sentry"], ("Record", "Contradict"))
     faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != fetch(f"{SITE}/sentry.db.sha256").split()[0])
     check("the published registry sentry index is whole, decoded, and what the page was drawn from", not faults, faults or "")
+    faults = recount_faults(raw, deployments["registry sentry"]["program"], rpc, tags("layouts-sentry.json"))
+    check("the published registry sentry index is what the chain says, recounted from its transactions", not faults, faults or "")
     raw = fetch(f"{SITE}/lockfile.db", raw=True)
     lockfile_fields = json.loads((ROOT / "indexer/layouts-lockfile.json").read_text())["fields"]
     faults = program_index_faults(raw, s["summary"]["lockfile"], s["lockfile"], tuple(n for n, f in lockfile_fields.items() if f))
     faults += ["not the file its published SHA-256 names"] * (hashlib.sha256(raw).hexdigest() != fetch(f"{SITE}/lockfile.db.sha256").split()[0])
     check("the published lockfile attestation index is whole, decoded, and what the page was drawn from", not faults, faults or "")
+    faults = recount_faults(raw, deployments["lockfile attestation"]["program"], rpc, tags("layouts-lockfile.json"))
+    check("the published lockfile attestation index is what the chain says, recounted from its transactions", not faults, faults or "")
     frozen = [f for f in TRACKED if f.startswith("web/public/archive/")]
     changed = [f for f in frozen if hashlib.sha256(fetch(f"{SITE}/{f.removeprefix('web/public/')}", raw=True)).digest() != hashlib.sha256((ROOT / f).read_bytes()).digest()]
     check(f"the archive's {len(frozen)} files are published as committed", not changed, changed or "")
@@ -363,9 +541,6 @@ def program():
     revs |= wire_commits((ROOT / "indexer/Cargo.toml").read_text(), (ROOT / "Cargo.lock").read_text())
     revs |= wire_commits((ROOT / "apis/Cargo.toml").read_text(), (ROOT / "apis/Cargo.lock").read_text())
     check("the decoders, their layouts and the deployments are of one commit", len(revs) == 1, revs if len(revs) > 1 else "")
-
-    def rpc(method, params):
-        return json.loads(fetch("https://api.devnet.solana.com", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))["result"]
 
     def account(address, **how):
         a = rpc("getAccountInfo", [address, {"commitment": "finalized", **how}])
