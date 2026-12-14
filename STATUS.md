@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-13_
+_Last updated: 2026-12-14_
 
 The current state, what is next, and what is open. What was done before is in git; the order of work is in
 [`PLAN.md`](PLAN.md).
@@ -58,8 +58,15 @@ The current state, what is next, and what is open. What was done before is in gi
   Step 2 (devnet) runs on a rented server, never on a machine at home. The server (rented 2026-12-13) is set up and
   checked by `security-check.py`'s new `server` part (key-only SSH with no forwarding, only ports 22 and 47910, the seat's
   keys under a user of their own, the release's binaries); its two services are written and not started. Its payer key
-  `6TmpV1kg…` has its DREGG account (transaction `26fdJb48…`, 2026-12-13). The seat itself is created on the trial day,
-  so that no request names a seat that is not yet serving; nothing serves from it yet.
+  `6TmpV1kg…` has its DREGG account (transaction `26fdJb48…`, 2026-12-13). Step 2 ran on 2026-12-14: seat
+  `CXcsHmKy51q5UvSQw15ZUBxx3zeSYFNE5ofMHLwrLSiw` created (transaction `Vf9KBRGp…`, 0.0224 SOL of rent), served from that
+  server with fees 0 to one prover of ours on a second, short-lived server in another data center. Eight requests
+  (Frankfurter, the npm registry, OSV; one under the response check), one at a time: all eight fulfilled, settled and
+  closed, 0.000202 SOL in fees for both sides; sessions 17.9-38.4 s; the seat's memory peaked at 902 MiB (1,377 MiB booked
+  under the check), the server's at 1,214 of 3,805 MiB; no error in either service's log. A prover key the seat does not
+  list was refused at admission. The seat stays up, serving only that listed key; how it is kept running (start on boot,
+  key renewal, reboots, a watch on the server) is the next step. `security-check.py server` also checks the socket the
+  seat and its signer share (a group of the two, 0660).
 - Closed seats are marked closed on the Seats table, with the close's slot and transaction (`2YTP…`, from the next run).
 
 ## How it stays current
