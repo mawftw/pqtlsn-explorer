@@ -69,6 +69,9 @@ The current state, what is next, and what is open. What was done before is in gi
   a log on the server when the verdict changes (addresses masked), plus an hourly check of the host (reboot needed,
   services, firewall, disk). Its release key lasts about four weeks at today's slot rate; `seat rotate` renews it. `security-check.py server` also checks the socket the
   seat and its signer share (a group of the two, 0660).
+- Two measurements published 2026-12-14: [`docs/DEVNET-TRIAL-COST.md`](docs/DEVNET-TRIAL-COST.md), what those eight
+  requests cost each side, every fee linked to its transaction; and [`docs/REPRODUCIBLE-BUILD.md`](docs/REPRODUCIBLE-BUILD.md),
+  upstream v0.1.0's four Linux binaries rebuilt by its own recipe, byte for byte the release's (x86_64 without network).
 - Closed seats are marked closed on the Seats table, with the close's slot and transaction (`2YTP…`, from the next run).
 
 ## How it stays current

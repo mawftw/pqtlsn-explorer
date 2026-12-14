@@ -12,6 +12,13 @@ keeps nothing; this project keeps the history that a live page cannot. All decod
 Early work in progress, running against sol-pqtlsn's devnet deployment and a local validator. See
 [`STATUS.md`](STATUS.md) for progress.
 
+Measurements from running a seat of our own on devnet:
+
+- [`docs/DEVNET-TRIAL-COST.md`](docs/DEVNET-TRIAL-COST.md): what eight devnet requests cost the prover and the seat, every
+  fee linked to its transaction (2026-12-14).
+- [`docs/REPRODUCIBLE-BUILD.md`](docs/REPRODUCIBLE-BUILD.md): pqtlsn v0.1.0's four Linux binaries rebuilt from source,
+  byte for byte the release's.
+
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your
 option, like upstream.
 
