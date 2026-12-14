@@ -653,6 +653,13 @@ SEAT_BINARIES = {
 SEAT_SSHD = {"passwordauthentication": "no", "kbdinteractiveauthentication": "no", "permitrootlogin": "no", "pubkeyauthentication": "yes",
              "allowusers": "ops", "x11forwarding": "no", "allowtcpforwarding": "no", "allowagentforwarding": "no",
              "allowstreamlocalforwarding": "no", "permittunnel": "no", "maxauthtries": "3"}
+# The seat watch's scripts (ideas of the seat plan, "Keeping seat-1 running"), as installed in /usr/local/lib/pqtlsn.
+SEAT_LIB = {
+    "/usr/local/lib/pqtlsn/mask.sed": "91da48cab5f8c11a1a742f27be31669bfe4ce4dd03fc6605e30fa42b2f9aea6e",
+    "/usr/local/lib/pqtlsn/seat-host-check": "b22a517acf624c3f11910fb674f56b0486166edc7a060878f76dd1140074181b",
+    "/usr/local/lib/pqtlsn/seat-watch-note": "706acbab975eadc6c5fc8548e9263d380f0e945c7f0f81ce88ab362674bfdfa0",
+    "/usr/local/lib/pqtlsn/seat-watch-run": "282c3f8c0866cd6185edb765839df79d0b09a89ca94797503c4a9c68f9705304",
+}
 SEAT_PORTS = {"22/tcp", "47910/tcp"}
 # Listening outside loopback beyond those: the DHCP clients (v4, v6) that give the server its address; ufw lets in only their replies.
 SEAT_CLIENTS = {"udp/68", "udp/546"}
@@ -661,19 +668,29 @@ SEAT_FACTS = r"""
 sshd -T | awk '{print "sshd." $1, $2}'
 ufw status verbose | awk '/^Status:/{print "ufw.status", $2} /^Default:/{sub(/^Default: */, ""); print "ufw.default", $0} / ALLOW IN /{p=$1; if (p !~ /\//) p=p "/tcp"; print "ufw.allow", p}'
 ss -Htlnu | awk '{a=$5; sub(/:[0-9]+$/, "", a); port=$5; sub(/.*:/, "", port); if (a !~ /^(127\.|\[::1\]|::1)/) print "listen", $1 "/" port}'
-for u in seat seat-signer; do echo "shell.$u $(getent passwd $u | cut -d: -f7)"; done
+for u in seat seat-signer seat-watch; do echo "shell.$u $(getent passwd $u | cut -d: -f7)"; done
 echo "signer.home $(stat -c '%a %U' ~seat-signer)"
 find ~seat-signer/.config -type d ! -perm 700 -printf 'signer.loose dir\n' -o -type f ! -perm 600 -printf 'signer.loose file\n'
-find ~seat-signer -mindepth 1 | while read -r f; do sudo -u seat test -r "$f" && echo "signer.readable_by_seat x"; done
+find ~seat-signer -mindepth 1 | while read -r f; do sudo -u seat test -r "$f" && echo "signer.readable_by_seat x"; sudo -u seat-watch test -r "$f" && echo "signer.readable_by_watch x"; done
+echo "watch.home $(stat -c '%a %U' ~seat-watch)"
+grep -q '^keypair' ~seat-watch/.config/pqtlsn-sol/profiles.toml && echo "watch.keypair x"
+sudo -u seat-watch test -r ~seat/.config/pqtlsn-sol/devnet.json && echo "payer.readable_by_watch x"
 echo "payer $(stat -c '%a %U' ~seat/.config/pqtlsn-sol/devnet.json)"
 sudo -u seat-signer test -r ~seat/.config/pqtlsn-sol/devnet.json && echo "payer.readable_by_signer x"
 echo "upgrades.periodic $(apt-config dump APT::Periodic::Unattended-Upgrade | sed -n 's/.*"\(.*\)";/\1/p')"
 echo "upgrades.unit $(systemctl is-enabled unattended-upgrades)"
 grep -q 'pqtlsn-seat' /etc/needrestart/conf.d/50-seat.conf && echo "needrestart.seat yes"
 sha256sum /usr/local/bin/pqtlsn /usr/local/bin/pqtlsn-sol | awk '{print "bin." $2, $1}'
-for u in pqtlsn-seat pqtlsn-seat-signer; do echo "unit.$u $(systemctl show -P User $u.service) $(systemctl is-active $u.service) $(systemctl is-enabled $u.service)"; done
+for u in pqtlsn-seat pqtlsn-seat-signer pqtlsn-seat-watch; do echo "unit.$u $(systemctl show -P User $u.service) $(systemctl is-active $u.service) $(systemctl is-enabled $u.service)"; done
 echo "group.seat-sock $(getent group seat-sock | cut -d: -f4)"
 [ -S /run/pqtlsn-seat-signer/signer.sock ] && echo "socket $(stat -c '%a %U %G' /run/pqtlsn-seat-signer/signer.sock)"
+echo "timer.pqtlsn-seat-host $(systemctl is-active pqtlsn-seat-host.timer) $(systemctl is-enabled pqtlsn-seat-host.timer)"
+sha256sum /usr/local/lib/pqtlsn/* | awk '{print "lib." $2, $1}'
+find /usr/local/lib/pqtlsn \( ! -user root -o -perm /022 \) -printf 'lib.loose x\n'
+L=/var/log/pqtlsn-seat-watch/status.log
+echo "watch.log $(stat -c '%a %U' $L)"
+echo "watch.last $(grep ' status ' $L | tail -n 1 | awk '{print $3}')"
+echo "watch.addresses $({ cat $L; journalctl -u pqtlsn-seat-watch --since -7d -o cat; } | grep -c -E '([0-9]{1,3}\.){3}[0-9]{1,3}|\b([0-9a-fA-F]{1,4}:){4,7}[0-9a-fA-F]{1,4}\b|\b[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4})*::')"
 """
 
 
@@ -699,12 +716,23 @@ def server_faults(facts, password_refused):
     listening = {p for p in facts.get("listen", []) if p.startswith("tcp/") or p.startswith("udp/")}
     stray = sorted(p for p in listening if f"{p.split('/')[1]}/{p.split('/')[0]}" not in SEAT_PORTS and p not in SEAT_CLIENTS)
     faults += [f"listening outside loopback beyond 22 and 47910: {stray}"] * bool(stray)
-    faults += [f"{u} can log in ({one('shell.' + u) or 'no such user'})" for u in ("seat", "seat-signer") if one("shell." + u) != "/usr/sbin/nologin"]
+    faults += [f"{u} can log in ({one('shell.' + u) or 'no such user'})" for u in ("seat", "seat-signer", "seat-watch") if one("shell." + u) != "/usr/sbin/nologin"]
     faults += [f"the signer's home is {one('signer.home') or 'missing'}, not 700 seat-signer"] * (one("signer.home") != "700 seat-signer")
     faults += [f"{len(facts.get('signer.loose', []))} of the signer's files or folders are not owner-only"] * bool(facts.get("signer.loose"))
     faults += [f"the seat user can read {len(facts.get('signer.readable_by_seat', []))} of the signer's files"] * bool(facts.get("signer.readable_by_seat"))
     faults += [f"the payer keypair is {one('payer') or 'missing'}, not 600 seat"] * (one("payer") != "600 seat")
     faults += ["the signer can read the payer keypair"] * bool(facts.get("payer.readable_by_signer"))
+    # The watch reads the chain only: a user of its own that can read neither the payer nor the signer's files.
+    faults += [f"the watch's home is {one('watch.home') or 'missing'}, not 700 seat-watch"] * (one("watch.home") != "700 seat-watch")
+    faults += ["the watch can read the payer keypair"] * bool(facts.get("payer.readable_by_watch"))
+    faults += [f"the watch can read {len(facts.get('signer.readable_by_watch', []))} of the signer's files"] * bool(facts.get("signer.readable_by_watch"))
+    faults += ["the watch's profile names a keypair"] * bool(facts.get("watch.keypair"))
+    faults += [f"{f} is not the watch's script we wrote" for f, h in SEAT_LIB.items() if one("lib." + f) != h]
+    faults += [f"/usr/local/lib/pqtlsn has {k} we did not put there" for k in sorted(set(k[4:] for k in facts if k.startswith("lib./")) - set(SEAT_LIB))]
+    faults += ["a watch script is writable by someone other than root"] * bool(facts.get("lib.loose"))
+    faults += [f"the watch's log is {one('watch.log') or 'missing'}, not 640 seat-watch"] * (one("watch.log") != "640 seat-watch")
+    faults += [f"the watch's lines hold {one('watch.addresses')} addresses"] * (one("watch.addresses") != "0")
+    faults += [f"the host check's timer is {one('timer.pqtlsn-seat-host') or 'missing'}, not active and enabled"] * (one("timer.pqtlsn-seat-host") != "active enabled")
     faults += ["unattended upgrades are off"] * (one("upgrades.periodic") != "1" or one("upgrades.unit") != "enabled")
     faults += ["needrestart may restart the seat"] * (one("needrestart.seat") != "yes")
     faults += [f"{b} is not the v0.1.0 release's" for b, h in SEAT_BINARIES.items() if one("bin." + b) != h]
@@ -714,9 +742,12 @@ def server_faults(facts, password_refused):
     faults += [f"the socket's group seat-sock has {sorted(members) or 'no members'}, not seat and seat-signer"] * (members != {"seat", "seat-signer"})
     signer_up = one("unit.pqtlsn-seat-signer").split()[1:2] == ["active"]
     faults += [f"the signer's socket is {one('socket') or 'missing'}, not 660 seat-signer seat-sock"] * (signer_up and one("socket") != "660 seat-signer seat-sock")
-    for unit, user in (("pqtlsn-seat", "seat"), ("pqtlsn-seat-signer", "seat-signer")):
+    for unit, user in (("pqtlsn-seat", "seat"), ("pqtlsn-seat-signer", "seat-signer"), ("pqtlsn-seat-watch", "seat-watch")):
         u = one("unit." + unit).split()
         faults += [f"{unit} does not run as {user}"] * (not u or u[0] != user)
+        # The seat stays up (the user, 2026-12-14): all three start on boot; the watch runs.
+        faults += [f"{unit} does not start on boot"] * (len(u) < 3 or u[2] != "enabled")
+        faults += [f"{unit} is not running"] * (unit == "pqtlsn-seat-watch" and u[1:2] != ["active"])
         # Running, the seat answers its port.
         faults += [f"{unit} runs but nothing listens on 47910"] * (unit == "pqtlsn-seat" and len(u) > 1 and u[1] == "active" and "tcp/47910" not in listening)
     return faults
@@ -737,9 +768,10 @@ def server():
                         "-o", "BatchMode=yes", "-o", "NumberOfPasswordPrompts=0", SEAT_SSH, "true"], capture_output=True, text=True, timeout=60)
     refused = q.returncode != 0 and "Permission denied (publickey)" in q.stderr
     faults = server_faults(seat_facts(p.stdout), refused)
-    check("the seat's server: key-only login, no forwarding, only 22 and 47910, keys owner-only and apart, updates on, release binaries", not faults, faults or "")
+    check("the seat's server: key-only login, no forwarding, only 22 and 47910, keys owner-only and apart, updates on, release binaries, its watch", not faults, faults or "")
     units = {u: one.split()[1:] for u, one in ((k[5:], v[0]) for k, v in seat_facts(p.stdout).items() if k.startswith("unit."))}
     print(f"info  seat units (active, enabled): {units}")
+    print(f"info  the seat watch's last verdict: {seat_facts(p.stdout).get('watch.last', [''])[0] or 'none yet (healthy since it started)'}")
 
 
 if __name__ == "__main__":

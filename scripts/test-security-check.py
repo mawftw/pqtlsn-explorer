@@ -331,16 +331,27 @@ listen udp/68
 listen tcp/22
 shell.seat /usr/sbin/nologin
 shell.seat-signer /usr/sbin/nologin
+shell.seat-watch /usr/sbin/nologin
 signer.home 700 seat-signer
+watch.home 700 seat-watch
 payer 600 seat
 upgrades.periodic 1
 upgrades.unit enabled
 needrestart.seat yes
 bin./usr/local/bin/pqtlsn cfd095a755949bf9ba816b03d438916380cd00e8e8e60237b59a9ab4debacf88
 bin./usr/local/bin/pqtlsn-sol 3f625ef825844973a8c2b9f805b7d097b6fb5e065de381b404cefe185e7619ec
-unit.pqtlsn-seat seat inactive disabled
-unit.pqtlsn-seat-signer seat-signer inactive disabled
+unit.pqtlsn-seat seat inactive enabled
+unit.pqtlsn-seat-signer seat-signer inactive enabled
+unit.pqtlsn-seat-watch seat-watch active enabled
 group.seat-sock seat,seat-signer
+timer.pqtlsn-seat-host active enabled
+lib./usr/local/lib/pqtlsn/mask.sed 91da48cab5f8c11a1a742f27be31669bfe4ce4dd03fc6605e30fa42b2f9aea6e
+lib./usr/local/lib/pqtlsn/seat-host-check b22a517acf624c3f11910fb674f56b0486166edc7a060878f76dd1140074181b
+lib./usr/local/lib/pqtlsn/seat-watch-note 706acbab975eadc6c5fc8548e9263d380f0e945c7f0f81ce88ab362674bfdfa0
+lib./usr/local/lib/pqtlsn/seat-watch-run 282c3f8c0866cd6185edb765839df79d0b09a89ca94797503c4a9c68f9705304
+watch.log 640 seat-watch
+watch.last
+watch.addresses 0
 """
 expect("seat server", [], lambda t: c.server_faults(c.seat_facts(t), True), SERVER, [
     ("passwordauthentication no", "passwordauthentication yes"), ("kbdinteractiveauthentication no", "kbdinteractiveauthentication yes"),
@@ -357,7 +368,17 @@ expect("seat server", [], lambda t: c.server_faults(c.seat_facts(t), True), SERV
     ("cfd095a755949bf9", "cfd095a755949bf8"), ("bin./usr/local/bin/pqtlsn-sol 3f6", "bin./usr/local/bin/pqtlsn-sol 0f6"),
     ("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat root inactive"), ("unit.pqtlsn-seat-signer seat-signer", "unit.pqtlsn-seat-signer seat"),
     ("unit.pqtlsn-seat seat inactive", "unit.pqtlsn-seat seat active"), ("group.seat-sock seat,seat-signer", "group.seat-sock seat,seat-signer,ops"),
-    ("group.seat-sock seat,seat-signer", "group.seat-sock seat"), ("group.seat-sock seat,seat-signer\n", "")])
+    ("group.seat-sock seat,seat-signer", "group.seat-sock seat"), ("group.seat-sock seat,seat-signer\n", ""),
+    ("shell.seat-watch /usr/sbin/nologin", "shell.seat-watch /bin/sh"), ("watch.home 700 seat-watch", "watch.home 755 seat-watch"),
+    ("watch.home 700 seat-watch\n", ""), ("watch.log 640 seat-watch", "watch.log 640 seat-watch\nwatch.keypair x"),
+    ("watch.log 640 seat-watch", "watch.log 640 seat-watch\npayer.readable_by_watch x"), ("watch.log 640 seat-watch", "watch.log 640 seat-watch\nsigner.readable_by_watch x"),
+    ("unit.pqtlsn-seat seat inactive enabled", "unit.pqtlsn-seat seat inactive disabled"), ("unit.pqtlsn-seat-signer seat-signer inactive enabled", "unit.pqtlsn-seat-signer seat-signer inactive disabled"),
+    ("unit.pqtlsn-seat-watch seat-watch active enabled", "unit.pqtlsn-seat-watch seat-watch inactive enabled"), ("unit.pqtlsn-seat-watch seat-watch active enabled", "unit.pqtlsn-seat-watch seat active enabled"),
+    ("unit.pqtlsn-seat-watch seat-watch active enabled", "unit.pqtlsn-seat-watch seat-watch active disabled"), ("unit.pqtlsn-seat-watch seat-watch active enabled\n", ""),
+    ("timer.pqtlsn-seat-host active enabled", "timer.pqtlsn-seat-host inactive enabled"), ("timer.pqtlsn-seat-host active enabled\n", ""),
+    ("mask.sed 91da", "mask.sed 81da"), ("lib./usr/local/lib/pqtlsn/seat-watch-run 282c3f8c0866cd6185edb765839df79d0b09a89ca94797503c4a9c68f9705304\n", ""),
+    ("watch.log 640 seat-watch", "watch.log 640 seat-watch\nlib./usr/local/lib/pqtlsn/extra 00"), ("watch.log 640 seat-watch", "watch.log 640 seat-watch\nlib.loose x"),
+    ("watch.log 640 seat-watch", "watch.log 644 seat-watch"), ("watch.log 640 seat-watch", "watch.log  "), ("watch.addresses 0", "watch.addresses 2"), ("watch.addresses 0\n", "")])
 UP = SERVER.replace("seat-signer inactive", "seat-signer active") + "socket 660 seat-signer seat-sock\n"
 expect("seat server, the signer running", [], lambda t: c.server_faults(c.seat_facts(t), True), UP, [
     ("socket 660 seat-signer seat-sock", "socket 600 seat-signer seat-signer"), ("socket 660 seat-signer seat-sock", "socket 666 seat-signer seat-sock"),
