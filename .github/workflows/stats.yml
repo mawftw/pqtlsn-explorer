@@ -8,9 +8,9 @@ name: stats
 
 on:
   schedule:
-    # Hourly, off the top of the hour. GitHub never fired the first expression ("17 * * * *") in eight
-    # hours; a changed expression makes it register the schedule again.
-    - cron: "41 * * * *"
+    # Hourly, off the top of the hour. GitHub fired the earlier expressions ("17 * * * *", then "41 * * * *")
+    # rarely; a changed expression makes it register the schedule again.
+    - cron: "29 * * * *"
     # Weekly, Monday: the API table.
     - cron: "7 5 * * 1"
   workflow_dispatch:

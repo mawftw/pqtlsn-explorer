@@ -9,7 +9,8 @@ published for the new program, the old one's index is gone from it. `6XuB9…`, 
 
 ## New program id (the usual case)
 
-1. **Pin the new build.** In `indexer/Cargo.toml`, `rev` is the commit `sol/DEVNET.md` names (never `main`). Check the
+1. **Pin the new build.** In `indexer/Cargo.toml` and `apis/Cargo.toml`, every `rev` is the commit `sol/DEVNET.md`
+   names (never `main`; `security-check.py` refuses two commits). Check the
    same commit out in `reference/pqtlsn`, then:
 
    ```sh

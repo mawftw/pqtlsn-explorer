@@ -22,7 +22,7 @@ The current state, what is next, and what is open. What was done before is in gi
 - Plan: phase 1 is done but for 1.3's seven-day check (to 2026-12-19); Codex reviewed it on 2026-12-12 and what it found
   right is corrected. 4.1 is done (2026-12-13): the index keeps the program's request events, and the page says how each
   request concluded. On the program before, 22 fulfilled, 1 unanswered, 1 without an answer, 1 sealed, 7 expired; the same
-  numbers come from counting the events in the transactions' logs apart from our code. Next is 3.
+  numbers come from counting the events in the transactions' logs apart from our code.
 - Phase 3 is published (2026-12-13, run 49058192676, measured 02:50 UTC on a GitHub runner): of 29 public APIs, 16 work
   end to end. 9 completed no probe (Eurostat, Statistics Netherlands, NOAA tides, Energinet, Federal Register, openFDA, GLEIF,
   Crossref, DataCite), 3 probes ran out of their 60 s (USGS, NOAA space weather, UK carbon intensity), and the NIST beacon's
@@ -76,7 +76,8 @@ The current state, what is next, and what is open. What was done before is in gi
 
 ## How it stays current
 
-GitHub's own hourly schedule runs the workflow; by hand it is `gh workflow run stats`. `scripts/security-check.py` runs on
+GitHub's own hourly schedule starts the workflow, but it has fired rarely: three times from 2026-12-12 to 2026-12-14.
+The page says when the chain was last read and warns when that is over a day old. By hand it is `gh workflow run stats`. `scripts/security-check.py` runs on
 Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 
 ## Known limits
@@ -115,7 +116,7 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
   from one that did not answer or refused the front page; a probe's 60 s covers all nine connections.
 - If `apis.json` on the site is ever answered 404, the next weekly run starts a new history. A published table that cannot be
   read stops the hourly run, as the index does, rather than vanish.
-- Commits are dated in UTC (the hooks and `security-check.py`, which goes by each commit's own committer time).
+- New commits are dated in UTC (the hooks and `security-check.py`, which goes by each commit's own committer time).
 - Four advisories in upstream's notary crates (`rsa`, `crypto-bigint`, `curve25519-dalek` 4.1.3) are judged in
   `security-check.py`: we use them to verify public signatures only. GitHub's alert for `rsa` stays open.
 

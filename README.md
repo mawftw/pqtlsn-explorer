@@ -1,15 +1,19 @@
 # pqtlsn-explorer
 
 A lasting index and stats for [sol-pqtlsn](https://github.com/emberian/pqtlsn), the post-quantum TLS notary
-on Solana: every transaction that called the program, kept for good, and what that history says (request volume, how
+on Solana: every transaction that called the program, kept for as long as that program runs (a redeploy starts a new
+index; `docs/REDEPLOY.md`), and what that history says (request volume, how
 requests ended, how often each seat released what was sealed under it, fees paid at settlement).
 
 This is an independent community project, not part of pqtlsn and not run by its author. It complements
 upstream's own [explorer](https://emberian.github.io/pqtlsn/sol/explorer/), which reads the chain live and
 keeps nothing; this project keeps the history that a live page cannot. All decoding goes through upstream's
-`pqtlsn-sol-wire` crate. Every number comes from public chain data and can be checked against the ledger.
+own crates (`pqtlsn-sol-wire`, and the registry sentry's and lockfile attestation's). Every number about the program
+comes from public chain data and can be checked against the ledger; the API table and the notes in `docs/` that give
+session times or memory are our own measurements, and say so.
 
-Early work in progress, running against sol-pqtlsn's devnet deployment and a local validator. See
+The page: https://mawftw.github.io/pqtlsn-explorer/. Early work in progress, running against sol-pqtlsn's devnet
+deployment and a local validator. See
 [`STATUS.md`](STATUS.md) for progress.
 
 Measurements from running a seat of our own on devnet:

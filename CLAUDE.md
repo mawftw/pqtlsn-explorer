@@ -127,5 +127,5 @@ Read from upstream's README, `docs/DESIGN.md` and `docs/BUILDING.md` (2026-12-11
     the same files.
   - Grok is used by the maintainer to follow X (upstream announcements). Its findings are pasted in by hand.
 - **Building and running:** keep long-running processes (validator, indexer) as background jobs, and stop them
-  when done. The dev machine is a laptop that is often off, so nothing here may assume 24/7 uptime. Hosting
-  comes later, on a VPS.
+  when done. The development machines are not always on, so nothing here may assume 24/7 uptime. The page runs on
+  GitHub Actions; the seat on a VPS.

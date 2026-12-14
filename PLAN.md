@@ -30,7 +30,7 @@ None of these is true yet. The stats page is public, and we know of no one using
 | A builder needs to know which APIs work with pqtlsn | A measured list is useful (3) |
 | pqtlsn's design asks a reader who needs more than one trust root to combine seats of different operators | A seat run by someone else is useful (5) |
 | A seat can ask a fee of 0, and then needs devnet SOL but no test DREGG | We can start without asking anyone for tokens (5) |
-| GitHub runs our hourly schedule rarely (once by 2026-12-12) | The page is mostly as fresh as our last manual run (1.3) |
+| GitHub runs our hourly schedule rarely (three times by 2026-12-14) | The page is mostly as fresh as our last manual run (1.3) |
 
 ## Ways we could go, and the choice
 
@@ -44,7 +44,7 @@ None of these is true yet. The stats page is public, and we know of no one using
 |---|---|---|
 | 1.1 | CI on every push: `cargo test`, type check, page build | A commit that breaks a test shows red on GitHub |
 | 1.2 | Publish `index.db` vacuumed and out of WAL mode, as the last step after `stats` (opening it turns WAL back on); the archive too | Each file, downloaded alone into an empty folder, opens with `sqlite3 -readonly`; row counts are unchanged |
-| 1.3 | Freshness. The page says when the chain was last read, separately from the last transaction, warns when that is over a day old, and shows how many transactions are still to be read. Until we have a host, a job on the laptop starts the workflow whenever the laptop is on | A reader can tell "nothing happened" from "we stopped looking"; for seven days, the last read is under a day old or the warning shows |
+| 1.3 | Freshness. The page says when the chain was last read, separately from the last transaction, warns when that is over a day old, and shows how many transactions are still to be read. GitHub's schedule starts the workflow; where it fires rarely, the warning shows | A reader can tell "nothing happened" from "we stopped looking"; for seven days, the last read is under a day old or the warning shows |
 | 1.4 | Redeploy drill, on a branch against upstream `main`: one page of steps (archive, pin, layouts, fixtures, program id), the mechanical ones scripted; seats counted per attempt, not per request; the silent event read from its new place in the wire crate; an upgrade at the same program id stops the run, and the index records which build each span of slots was decoded with | On a local validator running upstream `main`, a request whose first seat stays silent and whose second answers gives both seats the right row; a same-id upgrade is caught in a test |
 | 1.5 | Correct what the stats mix up: first the fees table, whose prover column includes the returned bond; then an address used twice. (A `SETTLE` always ends a request in the program we read; opening it again is its own instruction, `REOPEN`, done in 1.4) | A test for each case fails before the change and passes after |
 | 1.6 | Our own live page, never published: upstream's explorer covers it | Removed with the code only it used |
@@ -86,7 +86,8 @@ The largest contribution here, and the only one with a duty attached: people may
 1. **Rehearse locally.** Local validator, our seat, our own requests. Measure one session's memory, traffic and
    time for the seat alone.
 2. **Rehearse on devnet, on a rented server (never a machine at home)**, for an hour, answering only our own requests, with
-   binaries built from the commit devnet documents, not `main`. Then close the seat.
+   binaries built from the commit devnet documents, not `main`. Then close the seat. (Done 2026-12-14,
+   `docs/DEVNET-TRIAL-COST.md`; the seat stays open, allowlisted, by the maintainer's decision.)
 3. **Host it** (decision D2), sized from step 1: a service under its own user, keys readable by that user only,
    one open port, and an alert when it stops. Read upstream's "Backups, and what must never be restored" first:
    restoring an old key journal can break the seat's security.
@@ -128,7 +129,7 @@ Sizes are guesses, in working sessions.
 
 | | Question | Recommendation |
 |---|---|---|
-| D2 | Pay for a small server? | Decide after phase 5 step 1, when we know the size it needs |
+| D2 | Pay for a small server? | Decided 2026-12-13: a 4 GB ARM VPS runs our seat |
 | D4 | Announce the project publicly? | After phase 3, when there is something for others to use |
 
 ## What could go wrong
