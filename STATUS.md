@@ -76,8 +76,7 @@ The current state, what is next, and what is open. What was done before is in gi
 
 ## How it stays current
 
-GitHub's own hourly schedule has fired three times so far (2026-12-12 16:04, 2026-12-13 06:37 and 22:15 UTC). A job on the maintainer's laptop starts the workflow at
-login and every six hours while it is on; by hand it is `gh workflow run stats`. `scripts/security-check.py` runs on
+GitHub's own hourly schedule runs the workflow; by hand it is `gh workflow run stats`. `scripts/security-check.py` runs on
 Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
 
 ## Known limits
@@ -116,8 +115,7 @@ Mondays and Thursdays (first run 2026-12-14) and at the start of a session.
   from one that did not answer or refused the front page; a probe's 60 s covers all nine connections.
 - If `apis.json` on the site is ever answered 404, the next weekly run starts a new history. A published table that cannot be
   read stops the hourly run, as the index does, rather than vanish.
-- Commits are dated in UTC since 2026-12-13 02:27 UTC (hooks and `security-check.py`); the check goes by each commit's own
-  committer time, so a commit given an earlier time on purpose would pass it. Earlier history keeps its time zone.
+- Commits are dated in UTC (the hooks and `security-check.py`, which goes by each commit's own committer time).
 - Four advisories in upstream's notary crates (`rsa`, `crypto-bigint`, `curve25519-dalek` 4.1.3) are judged in
   `security-check.py`: we use them to verify public signatures only. GitHub's alert for `rsa` stays open.
 

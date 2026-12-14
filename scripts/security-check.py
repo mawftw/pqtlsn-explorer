@@ -573,7 +573,7 @@ def program():
             check(f"the {name} has no transaction but its deployment", got == [d["deploy_tx"]], f"{len(got)} listed" if got != [d["deploy_tx"]] else "")
 
 
-# Commits from this time on are dated in UTC: a time zone says where the machine is. Earlier history stays as it is.
+# Commits from this time on are dated in UTC: a time zone says where the machine is.
 UTC_SINCE = 1797128822
 
 
