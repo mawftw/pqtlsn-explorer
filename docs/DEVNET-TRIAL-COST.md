@@ -1,4 +1,4 @@
-# What eight devnet requests cost, through one seat of ours (2026-12-14)
+# What eight devnet requests cost in fees, through one seat of ours (2026-12-14)
 
 A measurement for the item `docs/BUILDING.md` upstream lists as missing: "a measured picture of what a prover spends
 per request against what it is offered". It covers the prover's side and the seat's, in SOL, for one night. Every fee and
@@ -26,7 +26,8 @@ and it served this one prover key only. One request at a time, 00:16 to 00:33 UT
 | [`5zAfvVq9…`](https://explorer.solana.com/address/5zAfvVq9jtpVGYBtqJFD2BF3tPX6rUUSqKkq5cQcBttS?cluster=devnet) Frankfurter, again | 1.082 | 17.9 s | 831 MiB | [5,000](https://explorer.solana.com/tx/2FmFkCVSR5MH4GR7tahSPxNmn4xqc1cytSBYaGP8qky4eScAAEdqroNs2ToSFJimMW24nyPXz3QwsPLvuqrJyc2?cluster=devnet) + [5,000](https://explorer.solana.com/tx/2WZHSjjF8wqEn8duzrxbUWrjCyjMCbsd3djPmkPzH7MescJqcbGR18eNKVsgpGgwznh1Q1R2AtNfG5kpe3obpqvE?cluster=devnet) + [5,000](https://explorer.solana.com/tx/63ntsc8JL7NgRArY4vataSX8J3tyrQ9fwSbA5d7CHevXb7mJUdZmVxDY2Zni5Gk1jpD1igzQL3ToQefS5NHspfm4?cluster=devnet) | [6,993](https://explorer.solana.com/tx/476ZUkFdrSHoEmuUPhAXqSsjTtvzGa9MKdYeRjo7uuyumCCyYR6UBKM6UTNARxz47hBGUVNQ5J1ij1w3fYnvz2yP?cluster=devnet) | 15,663,725 ([15,663,725 returned](https://explorer.solana.com/tx/63ntsc8JL7NgRArY4vataSX8J3tyrQ9fwSbA5d7CHevXb7mJUdZmVxDY2Zni5Gk1jpD1igzQL3ToQefS5NHspfm4?cluster=devnet)) |
 
 **In all:** the prover paid 140,000 lamports in fees, the seat 62,054: **202,054 lamports (0.000202 SOL)**
-for eight answers, 25,257 lamports an answer on average. No DREGG moved: every fee was 0.
+for eight answers, 25,257 lamports an answer on average. No DREGG moved: every fee was 0. These are the transaction
+fees only: not the servers, their bandwidth, or the rent locked in the seat's own account, which outlives the requests.
 
 ## What each transaction is
 
@@ -34,24 +35,29 @@ for eight answers, 25,257 lamports an answer on average. No DREGG moved: every f
   - `CreateRequest`, about 15,600 compute units. It locks 8,322,400 lamports in the request account and 754,475 in the
     request's escrow (the Token-2022 account `["escrow", request]` in `docs/LAYOUTS.md`, `InitializeAccount3` in the same
     transaction): 9,076,875 lamports in all, the same for every request here.
-  - The commit, about 71,000 to 72,000 units. It locks the response buffer's rent: 6.58 to 6.61 million lamports for
+  - The commit, 70,315 to 72,194 units. It locks the response buffer's rent: 6.58 to 6.61 million lamports for
     Frankfurter. The npm and OSV responses, larger, took one more transaction first (about 1,360 units) that opened a
     buffer of 9.30 to 11.81 million lamports; their commit then moved no lamports. So those requests cost the prover
     20,000 lamports, not 15,000.
-  - `Open`+`Settle`+`Close` (or `Settle`+`Close` when the seat had opened it), 11,700 to 26,500 units. It returns every
+  - `Open`+`Settle`+`Close` (or `Settle`+`Close` when the seat had opened it), 11,726 to 26,502 units. It returns every
     lamport locked above, to the lamport (the table's "returned"; the prover's balance rose by that less this
     transaction's own 5,000).
 - **The seat's one, 6,990 to 9,579 lamports**: its `release+open`, 179,991 to 415,323 compute units. Its fee is the
-  5,000 base plus a priority fee that grows with the units: 1,990 to 2,328 for Frankfurter and OSV, 4,579 for npm.
+  5,000 base plus a priority fee of 10,000 micro-lamports for each compute unit it asked for (its compute-budget
+  instructions; the limit about 10% above what it then used), rounded up: 1,990 to 2,328 for Frankfurter and OSV,
+  4,579 for npm. All eight fees match that to the lamport.
 
-Lamports a request held while it was open: 15.7 to 20.9 million (0.016 to 0.021 SOL), for 19 to 53 seconds from its
-creation to its close (block times; the 53 s one is the request a refused prover key tried first, then ours answered).
+Each request held 9,076,875 lamports from its creation to its close, 19 to 53 seconds (block times), and the response
+buffer's 6.6 to 11.8 million more from its upload to the close, 2 to 22 seconds: 15.7 to 20.9 million (0.016 to 0.021
+SOL) at its peak. The 53 s one is the request a prover key the seat does not list tried first (the client's log), before
+ours answered it.
 
 ## Time and memory
 
-- Session (the client's count, from dialing the seat to the commit landing): 17.9 to 38.4 s. Most of the spread is
-  the seat's `release+open` landing: 0.8 to 11.2 s. The seat's own phases, waiting included, took about 15 s
-  plain (preprocessing 11.0 s, 47.2 MB each way) and 21 s under the check (preprocessing 15.8 s).
+- Session (the client's `session_s`: the time of its `notarize` call, from opening the session with the seat to a
+  verified receipt; `sol/client/src/answer.rs`): 17.9 to 38.4 s. From the seat's log: its own phases, waiting
+  included, took about 15 s plain (preprocessing 11.0 s, 47.2 MB each way) and 21 s under the check (preprocessing
+  15.8 s); posting its `release+open` took 0.8 to 11.2 s.
 - The seat booked 1,053 to 1,054 MiB a plain session and 1,377 MiB a checked one; its resident memory peaked at 759 to
   902 MiB a session (sampled each second), and fell back to 52 to 92 MiB between sessions. The whole server never
   used more than 1,214 of its 3,805 MiB.
@@ -63,6 +69,7 @@ creation to its close (block times; the 53 s one is the request a refused prover
 - One seat and one prover, both ours. Self requests only: what a pool prover spends (it pays no `CreateRequest`, uploads
   and commits for someone else) and what it is offered are not measured. Fees were 0, so "against what it is offered"
   is 0 here; the SOL side is what this note adds.
-- Priority fees and the network's load on that night set the seat's fee; another night may differ.
+- The seat's fee follows the compute units it asks for at a fixed price set by its client; the network's load did not
+  change it here. Another build or setting may.
 - Devnet, not mainnet: the program, its accounts and their rent are devnet's.
 - The client's session times and the memory figures are our own measurements; only the transactions are on chain.

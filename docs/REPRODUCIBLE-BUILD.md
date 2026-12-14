@@ -10,7 +10,7 @@ ships for Linux, `pqtlsn` (the notary CLI) and `pqtlsn-sol` (the Solana client a
 release marks them not exact: their SDK and linker are the CI runner's).
 
 **How.** Upstream's `release/build.sh TARGET OUTDIR`, unchanged, from a fresh checkout of the tag. It pins the toolchain
-and pulls in what makes the bytes depend on the source alone: one codegen unit, fat LTO, stripped symbols, every build
+and pulls in what makes the bytes depend only on the source and the pinned tools: one codegen unit, fat LTO, stripped symbols, every build
 path remapped, one fixed source path, `SOURCE_DATE_EPOCH` set to the commit's time (1797135640), static musl linked by
 zig for both architectures. Tools: Rust `nightly-2026-06-21` (rustc 1.98.0-nightly 8b6558a02, cargo a595d0da2), zig
 0.16.0 (its official tarball, matching the SHA-256 `release.yml` pins), cargo-zigbuild 0.24.1 (the version `release.yml`
@@ -50,4 +50,5 @@ while it ran. The binaries we run on the seat are the release's, checked against
   `Cargo.lock`'s checksums, rustup's and zig's published hashes.
 - Same bytes says the release binaries are what this source and these pinned tools produce; it says nothing about the
   source or the tools themselves.
-- The macOS and Windows binaries were not checked.
+- The macOS and Windows binaries were not checked, nor the release's build attestations (GitHub's provenance).
+- Our build logs are kept, not published: the recipe and pins above are meant to let anyone repeat the check.
