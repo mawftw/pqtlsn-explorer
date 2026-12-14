@@ -64,8 +64,10 @@ The current state, what is next, and what is open. What was done before is in gi
   (Frankfurter, the npm registry, OSV; one under the response check), one at a time: all eight fulfilled, settled and
   closed, 0.000202 SOL in fees for both sides; sessions 17.9-38.4 s; the seat's memory peaked at 902 MiB (1,377 MiB booked
   under the check), the server's at 1,214 of 3,805 MiB; no error in either service's log. A prover key the seat does not
-  list was refused at admission. The seat stays up, serving only that listed key; how it is kept running (start on boot,
-  key renewal, reboots, a watch on the server) is the next step. `security-check.py server` also checks the socket the
+  list was refused at admission. The seat stays up, serving only that listed key. It starts on boot, and the server watches
+  itself with upstream's read-only `pqtlsn-sol status` every five minutes, as a user that reads no key, writing a line to
+  a log on the server when the verdict changes (addresses masked), plus an hourly check of the host (reboot needed,
+  services, firewall, disk). Its release key lasts about four weeks at today's slot rate; `seat rotate` renews it. `security-check.py server` also checks the socket the
   seat and its signer share (a group of the two, 0660).
 - Closed seats are marked closed on the Seats table, with the close's slot and transaction (`2YTP…`, from the next run).
 
