@@ -1,7 +1,7 @@
 # What eight devnet requests cost in fees, through one seat of ours (2026-12-14)
 
 A measurement for the item `docs/BUILDING.md` upstream lists as missing: "a measured picture of what a prover spends
-per request against what it is offered". It covers the prover's side and the seat's, in SOL, for one night. Every fee and
+per request against what it is offered". It covers the prover's side and the seat's, in SOL, for those eight requests. Every fee and
 every amount below is a transaction on devnet, linked; the times and memory are from the client's and the seat's own
 output, which the chain does not hold.
 
@@ -65,7 +65,7 @@ ours answered it.
 
 ## Limits
 
-- One night, eight requests, one at a time: no concurrency, no load, and too few to give a spread you can rely on.
+- Eight requests on one day, one at a time: no concurrency, no load, and too few to give a spread you can rely on.
 - One seat and one prover, both ours. Self requests only: what a pool prover spends (it pays no `CreateRequest`, uploads
   and commits for someone else) and what it is offered are not measured. Fees were 0, so "against what it is offered"
   is 0 here; the SOL side is what this note adds.

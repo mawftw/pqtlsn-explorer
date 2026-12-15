@@ -13,7 +13,7 @@ The current state, what is next, and what is open. What was done before is in gi
   is not archived.
 - Published 2026-12-13 (run 49078394410, chain read at 06:47 UTC): 86 transactions, 9 requests, all fulfilled and settled,
   3 seats. The figures of the program before went with it: 201 transactions and 32 requests read at 01:45 UTC, two missing
-  releases on seat `45ZZ5UEY…`, and the comparison with upstream's explorer that evening (requests `ELdVQyhV…`,
+  releases on seat `45ZZ5UEY…`, and the comparison with upstream's explorer (requests `ELdVQyhV…`,
   `hMaJVDnZ…`, `Hqk3UQLk…` and `9j1ENHH8…` the same in both).
 - An earlier deployment, `6XuB9…`, stays published as it was, with its index. No more are archived (2026-12-12).
   Plan 4.3 (2026-12-13): the page lists the keys that created seats or requests in both it and the current program,
