@@ -43,12 +43,14 @@ KNOWN = {
     ("apis/Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
     ("Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; it comes with upstream's sentry crate (p256 in pqtlsn-attest), and the indexer only decodes: no secret is used",
     ("apis/Cargo.lock", "curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic in Ed25519 verification of a server's signature",
+    ("apis/Cargo.lock", "fips204", "0.4.6", "RUSTSEC-2026-0682"): "a possible overflow in ML-DSA verification under an attacker-chosen key, no triggering input known; Receipt::verify checks the seat signatures under the keys the receipt carries, which here `pqtlsn notarize` made in the same process on the runner (notarize.rs:696 at 4b7a520)",
     # Upstream's command line client, as the weekly job builds it: the same crates, used by pqtlsn-tls the same way (sigalgs.rs
     # verifies a server's RSA, ECDSA and Ed25519 signatures; no private key of these kinds is made).
     ("upstream 4b7a520 Cargo.lock", "rsa", "0.9.10", "RUSTSEC-2023-0071"): "timing of a private-key operation; only public keys are used",
     ("upstream 4b7a520 Cargo.lock", "rsa", "0.9.10", "GHSA-c38w-74pg-36hr"): "the same advisory as RUSTSEC-2023-0071",
     ("upstream 4b7a520 Cargo.lock", "crypto-bigint", "0.5.5", "RUSTSEC-2026-0387"): "timing on secret integers; only public signatures are verified",
     ("upstream 4b7a520 Cargo.lock", "curve25519-dalek", "4.1.3", "RUSTSEC-2026-0620"): "AVX-512 arithmetic in Ed25519 verification of a server's signature",
+    ("upstream 4b7a520 Cargo.lock", "fips204", "0.4.6", "RUSTSEC-2026-0682"): "a possible overflow in ML-DSA verification under an attacker-chosen key, no triggering input known; the weekly job runs only probe and notarize, and notarize verifies seat keys it made itself (notarize.rs:696)",
 }
 OTHER_DEPS = r"(yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|requirements.*\.txt|pyproject\.toml|uv\.lock|go\.mod|Gemfile|Dockerfile.*|(docker-)?compose.*\.ya?ml|\.gitmodules)"
 TRACKED = subprocess.run(["git", "-C", str(ROOT), "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines()
